@@ -6,6 +6,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from diffusers import AutoencoderDC as DiffusersAutoencoderDC
 from diffusers import AutoencoderKL as DiffusersAutoencoderKL
+from diffusers import AutoencoderKLCogVideoX as DiffusersAutoencoderKLCogVideoX
 from diffusers import AutoencoderKLFlux2 as DiffusersAutoencoderKLFlux2
 from diffusers import AutoencoderKLQwenImage as DiffusersAutoencoderKLQwenImage
 from diffusers import AutoencoderKLWan as DiffusersAutoencoderKLWan
@@ -816,6 +817,143 @@ class DiffusersAutoencoderKLFlux2Wrapper(AutoencodingEngine):
     @torch.no_grad()
     def save_pretrained(self, save_dir, safe_serialization=True):
         vae = DiffusersAutoencoderKLFlux2.from_config(self.config)
+        sd = self.state_dict()
+        state = {k: sd[k].detach().cpu() for k in vae.state_dict() if k in sd}
+        missing, unexpected = vae.load_state_dict(state, strict=False)
+        vae.save_pretrained(save_dir, safe_serialization=safe_serialization)
+        return missing, unexpected
+
+
+class DiffusersAutoencoderKLCogVideoXWrapper(AutoencodingEngine):
+    def __init__(
+        self,
+        pretrained_model_name_or_path: Optional[str] = None,
+        model_config_name_or_path: Optional[str] = None,
+        subfolder: Optional[str] = None,
+        regularizer_config: Optional[Dict] = None,
+        **kwargs,
+    ):
+        if "lossconfig" in kwargs:
+            kwargs["loss_config"] = kwargs.pop("lossconfig")
+
+        assert pretrained_model_name_or_path or model_config_name_or_path
+        if pretrained_model_name_or_path is not None:
+            vae = DiffusersAutoencoderKLCogVideoX.from_pretrained(
+                pretrained_model_name_or_path, subfolder=subfolder
+            )
+        else:
+            config = DiffusersAutoencoderKLCogVideoX.load_config(
+                model_config_name_or_path
+            )
+            vae = DiffusersAutoencoderKLCogVideoX.from_config(config)
+        self.config = OmegaConf.to_container(
+            OmegaConf.create(dict(vae.config)), resolve=True
+        )
+
+        super().__init__(
+            encoder_config={"target": "torch.nn.Identity"},
+            decoder_config={"target": "torch.nn.Identity"},
+            regularizer_config=regularizer_config or {
+                "target": (
+                    "sgm.modules.autoencoding.regularizers"
+                    ".DiagonalGaussianRegularizer"
+                )
+            },
+            **kwargs,
+        )
+
+        self.encoder = vae.encoder
+        self.decoder = vae.decoder
+        self.quant_conv = vae.quant_conv
+        self.post_quant_conv = vae.post_quant_conv
+
+        self.num_sample_frames_batch_size = vae.num_sample_frames_batch_size
+        self.num_latent_frames_batch_size = vae.num_latent_frames_batch_size
+
+        if self.use_ema:
+            self.model_ema = LitEma(self, decay=self.ema_decay)
+
+    def _encode(self, x: torch.Tensor) -> torch.Tensor:
+        batch_size, num_channels, num_frames, height, width = x.shape
+
+        frame_batch_size = self.num_sample_frames_batch_size
+        num_batches = max(num_frames // frame_batch_size, 1)
+        conv_cache = None
+        enc = []
+
+        for i in range(num_batches):
+            remaining_frames = num_frames % frame_batch_size
+            start_frame = frame_batch_size * i + (0 if i == 0 else remaining_frames)
+            end_frame = frame_batch_size * (i + 1) + remaining_frames
+            x_intermediate = x[:, :, start_frame:end_frame]
+            x_intermediate, conv_cache = self.encoder(x_intermediate, conv_cache=conv_cache)
+            if self.quant_conv is not None:
+                x_intermediate = self.quant_conv(x_intermediate)
+            enc.append(x_intermediate)
+
+        enc = torch.cat(enc, dim=2)
+        return enc
+
+    def encode(
+        self,
+        x: torch.Tensor,
+        return_reg_log: bool = False,
+        unregularized: bool = False,
+    ) -> Union[torch.Tensor, Tuple[torch.Tensor, dict]]:
+        z = self._encode(x)
+        if unregularized:
+            return z, dict()
+        z, reg_log = self.regularization(z)
+        if return_reg_log:
+            return z, reg_log
+        return z
+
+    def _decode(self, z: torch.Tensor) -> torch.Tensor:
+        batch_size, num_channels, num_frames, height, width = z.shape
+
+        frame_batch_size = self.num_latent_frames_batch_size
+        num_batches = max(num_frames // frame_batch_size, 1)
+        conv_cache = None
+        dec = []
+
+        for i in range(num_batches):
+            remaining_frames = num_frames % frame_batch_size
+            start_frame = frame_batch_size * i + (0 if i == 0 else remaining_frames)
+            end_frame = frame_batch_size * (i + 1) + remaining_frames
+            z_intermediate = z[:, :, start_frame:end_frame]
+            if self.post_quant_conv is not None:
+                z_intermediate = self.post_quant_conv(z_intermediate)
+            z_intermediate, conv_cache = self.decoder(z_intermediate, conv_cache=conv_cache)
+            dec.append(z_intermediate)
+
+        dec = torch.cat(dec, dim=2)
+        return dec
+
+    def decode(self, z: torch.Tensor, **kwargs):
+        return self._decode(z)
+
+    def get_last_layer(self):
+        return self.decoder.conv_out.conv.weight
+
+    def get_encoder_last_layer(self):
+        return self.encoder.conv_out.conv.weight
+
+    def get_autoencoder_params(self):
+        params = list(super().get_autoencoder_params())
+        for m in (self.quant_conv, self.post_quant_conv):
+            if m is not None:
+                params += list(m.parameters())
+        return params
+
+    def train(self, mode: bool = True):
+        super().train(mode)
+        if hasattr(self.regularization, "sample"):
+            self.regularization.sample = mode
+        return self
+
+    @torch.no_grad()
+    def save_pretrained(self, save_dir, safe_serialization=True):
+        vae = DiffusersAutoencoderKLCogVideoX.from_config(self.config)
         sd = self.state_dict()
         state = {k: sd[k].detach().cpu() for k in vae.state_dict() if k in sd}
         missing, unexpected = vae.load_state_dict(state, strict=False)
