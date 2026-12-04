@@ -1,0 +1,44 @@
+[project]
+name = "autoencoderkl"
+version = "0.0.0"
+requires-python = ">=3.10,<3.13"
+dependencies = [
+    "av==17.0.1; python_version == '3.10'",
+    "av==18.1.1; python_version >= '3.11'",
+    "diffusers==0.40.0",
+    "einops==0.8.2",
+    "fsspec==2025.2.0",
+    "huggingface-hub>=1.23.0,<2",
+    "imageio==2.37.4",
+    "imageio-ffmpeg==0.6.0",
+    "kornia",
+    "lightning==2.6.1",
+    "matplotlib==3.8.4",
+    "mlflow>=3,<4",
+    "natsort==8.4.0",
+    "numpy==1.26.4",
+    "omegaconf",
+    "packaging==26.3",
+    "pillow",
+    "pudb",
+    "pycocotools",
+    "pytorch-fid",
+    "pytorch-lightning==2.6.1",
+    "requests",
+    "safetensors==0.8.0",
+    "scikit-image==0.22.0",
+    "swanlab[dashboard]",
+    "timm==0.9.10",
+    "torch==2.10.0",
+    "torchmetrics==1.8.2",
+    "torchvision==0.25.0",
+    "torch-fidelity",
+    "transformers==5.5.0",
+    "tqdm",
+    "wandb",
+    "webdataset",
+    "xformers==0.0.35",
+]
+
+[tool.uv]
+package = false
