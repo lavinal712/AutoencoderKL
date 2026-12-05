@@ -16,16 +16,12 @@ There are many great training scripts for VAE on Github. However, some repositor
 
 ## Visualization
 
-This is the visualization of AutoencoderKL. From left to right, there are the original image, the reconstructed image and the difference between them. From top to bottom, there are the results of SD VAE, SDXL VAE and FLUX VAE.
+Illustration by [OWolfのPredator](https://www.pixiv.net/artworks/105374225).
 
-Image source: [https://www.bilibili.com/opus/762402574076739817](https://www.bilibili.com/opus/762402574076739817)
-
-![baka](assets/visualization.png)
+![Cirno reconstructions, pixel differences, and latent PCA for nine image autoencoders](assets/visualization.png)
 
 <!-- GETTING STARTED -->
 ## Getting Started
-
-To get a local copy up and running follow these simple example steps.
 
 ### Installation
 
