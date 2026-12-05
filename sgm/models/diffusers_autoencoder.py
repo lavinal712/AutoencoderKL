@@ -8,6 +8,7 @@ from diffusers import AutoencoderDC as DiffusersAutoencoderDC
 from diffusers import AutoencoderKL as DiffusersAutoencoderKL
 from diffusers import AutoencoderKLCogVideoX as DiffusersAutoencoderKLCogVideoX
 from diffusers import AutoencoderKLFlux2 as DiffusersAutoencoderKLFlux2
+from diffusers import AutoencoderKLMiniMaxH3 as DiffusersAutoencoderKLMiniMaxH3
 from diffusers import AutoencoderKLQwenImage as DiffusersAutoencoderKLQwenImage
 from diffusers import AutoencoderKLWan as DiffusersAutoencoderKLWan
 from diffusers import AutoencoderRAE as DiffusersAutoencoderRAE
@@ -954,6 +955,190 @@ class DiffusersAutoencoderKLCogVideoXWrapper(AutoencodingEngine):
     @torch.no_grad()
     def save_pretrained(self, save_dir, safe_serialization=True):
         vae = DiffusersAutoencoderKLCogVideoX.from_config(self.config)
+        sd = self.state_dict()
+        state = {k: sd[k].detach().cpu() for k in vae.state_dict() if k in sd}
+        missing, unexpected = vae.load_state_dict(state, strict=False)
+        vae.save_pretrained(save_dir, safe_serialization=safe_serialization)
+        return missing, unexpected
+
+
+class DiffusersAutoencoderKLMiniMaxH3Wrapper(AutoencodingEngine):
+    def __init__(
+        self,
+        pretrained_model_name_or_path: Optional[str] = None,
+        model_config_name_or_path: Optional[str] = None,
+        subfolder: Optional[str] = None,
+        regularizer_config: Optional[Dict] = None,
+        **kwargs,
+    ):
+        if "lossconfig" in kwargs:
+            kwargs["loss_config"] = kwargs.pop("lossconfig")
+
+        assert pretrained_model_name_or_path or model_config_name_or_path
+        if pretrained_model_name_or_path is not None:
+            vae = DiffusersAutoencoderKLMiniMaxH3.from_pretrained(
+                pretrained_model_name_or_path, subfolder=subfolder
+            )
+        else:
+            config = DiffusersAutoencoderKLMiniMaxH3.load_config(
+                model_config_name_or_path
+            )
+            vae = DiffusersAutoencoderKLMiniMaxH3.from_config(config)
+        self.config = OmegaConf.to_container(
+            OmegaConf.create(dict(vae.config)), resolve=True
+        )
+
+        super().__init__(
+            encoder_config={"target": "torch.nn.Identity"},
+            decoder_config={"target": "torch.nn.Identity"},
+            regularizer_config=regularizer_config or {
+                "target": (
+                    "sgm.modules.autoencoding.regularizers"
+                    ".DiagonalGaussianRegularizer"
+                )
+            },
+            **kwargs,
+        )
+
+        self.encoder = vae.encoder
+        self.decoder = vae.decoder
+        self.quant_conv = vae.quant_conv
+        self.post_quant_conv = vae.post_quant_conv
+
+        self.register_buffer(
+            "pixel_mean",
+            torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1, 1),
+            persistent=True,
+        )
+        self.register_buffer(
+            "pixel_std",
+            torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1, 1),
+            persistent=True,
+        )
+
+        self.frame_pre_padding = vae.frame_pre_padding
+        self.tokens_chunk_size = vae.tokens_chunk_size
+        self.token_overlap = vae.token_overlap
+        self.temporal_compression_ratio = vae.temporal_compression_ratio
+
+        if self.use_ema:
+            self.model_ema = LitEma(self, decay=self.ema_decay)
+
+    def _encode(self, x: torch.Tensor) -> torch.Tensor:
+        clip_length = self.config["clip_length"]
+        num_frames = x.shape[2]
+        if num_frames == 1:
+            return self.quant_conv(self.encoder(x))
+        if num_frames % clip_length != 0:
+            pad_frames = x[:, :, -1:].repeat(1, 1, (-num_frames) % clip_length, 1, 1)
+            x = torch.cat([x, pad_frames], dim=2)
+
+        moments = torch.cat(
+            [
+                self.quant_conv(self.encoder(x[:, :, i * clip_length : (i + 1) * clip_length]))
+                for i in range(x.shape[2] // clip_length)
+            ],
+            dim=2,
+        )
+        if self.config["token_drop"] > 0:
+            moments = moments[:, :, : -self.config["token_drop"]]
+        return moments
+
+    def encode(
+        self,
+        x: torch.Tensor,
+        return_reg_log: bool = False,
+        unregularized: bool = False,
+    ) -> Union[torch.Tensor, Tuple[torch.Tensor, dict]]:
+        x = (x + 1.0) / 2.0
+        x = (x - self.pixel_mean) / self.pixel_std
+        z = self._encode(x)
+        if unregularized:
+            return z, dict()
+        z, reg_log = self.regularization(z)
+        if return_reg_log:
+            return z, reg_log
+        return z
+
+    def _decode(self, z: torch.Tensor) -> torch.Tensor:
+        tokens_chunk_size = self.tokens_chunk_size
+        token_drop = self.config["token_drop"]
+        temporal_ratio = self.temporal_compression_ratio
+        chunk_num_frames = tokens_chunk_size * temporal_ratio
+
+        num_tokens = z.shape[2] + token_drop
+        pad_tokens = (-num_tokens) % tokens_chunk_size
+        num_chunks = (num_tokens + pad_tokens) // tokens_chunk_size - int(token_drop > 0)
+        if pad_tokens > 0:
+            z = torch.cat([z, z[:, :, -1:].repeat(1, 1, pad_tokens, 1, 1)], dim=2)
+
+        decoded_chunks = []
+        overlap = None
+        for i in range(num_chunks):
+            start = i * tokens_chunk_size
+            clip = self.decoder(self.post_quant_conv(
+                z[:, :, start : start + tokens_chunk_size + self.token_overlap]
+            ))
+            for j in range(int(token_drop > 0) + 1):
+                frame_start = j * chunk_num_frames
+                chunk = clip[
+                    :, :, frame_start + self.frame_pre_padding : frame_start + chunk_num_frames
+                ]
+                if j == 0:
+                    if overlap is not None and overlap.size(2) > 0:
+                        weight = torch.arange(overlap.size(2), device=chunk.device, dtype=chunk.dtype)
+                        weight = (weight / overlap.size(2)).view(1, 1, -1, 1, 1)
+                        chunk = torch.cat([
+                            torch.lerp(overlap, chunk[:, :, :overlap.size(2)], weight),
+                            chunk[:, :, overlap.size(2):],
+                        ], dim=2)
+                    decoded_chunks.append(chunk)
+                else:
+                    overlap = chunk
+        if overlap is not None:
+            decoded_chunks.append(overlap)
+
+        dec = torch.cat(decoded_chunks, dim=2)
+
+        # `pad_tokens` repeated latent frames produced trailing pixel frames that were never requested. A chunk's
+        # last latent frame only covers `clip_length % temporal_ratio` pixel frames, the others cover `temporal_ratio`.
+        if pad_tokens > 0:
+            intra_tail = self.config["clip_length"] % temporal_ratio
+            num_tokens_before_pad = z.shape[2] - pad_tokens
+            pad_frames = sum(
+                intra_tail if intra_tail and (num_tokens_before_pad + k) % tokens_chunk_size == 0 else temporal_ratio
+                for k in range(pad_tokens)
+            )
+            dec = dec[:, :, :-pad_frames]
+        return dec
+
+    def decode(self, z: torch.Tensor, **kwargs) -> torch.Tensor:
+        x = self._decode(z)
+        x = x * self.pixel_std.to(x) + self.pixel_mean.to(x)
+        return x * 2.0 - 1.0
+
+    def get_last_layer(self):
+        return self.decoder.proj_out.weight
+
+    def get_encoder_last_layer(self):
+        return self.encoder.conv_out.weight
+
+    def get_autoencoder_params(self):
+        params = list(super().get_autoencoder_params())
+        for m in (self.quant_conv, self.post_quant_conv):
+            if m is not None:
+                params += list(m.parameters())
+        return params
+
+    def train(self, mode: bool = True):
+        super().train(mode)
+        if hasattr(self.regularization, "sample"):
+            self.regularization.sample = mode
+        return self
+
+    @torch.no_grad()
+    def save_pretrained(self, save_dir, safe_serialization=True):
+        vae = DiffusersAutoencoderKLMiniMaxH3.from_config(self.config)
         sd = self.state_dict()
         state = {k: sd[k].detach().cpu() for k in vae.state_dict() if k in sd}
         missing, unexpected = vae.load_state_dict(state, strict=False)
