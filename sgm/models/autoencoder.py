@@ -13,7 +13,12 @@ from packaging import version
 from safetensors.torch import load_file as load_safetensors
 from torch.optim.lr_scheduler import LambdaLR
 from torchmetrics import MetricCollection
-from torchmetrics.image.fid import FrechetInceptionDistance
+from torchmetrics.image import (
+    FrechetInceptionDistance,
+    LearnedPerceptualImagePatchSimilarity,
+    PeakSignalNoiseRatio,
+    StructuralSimilarityIndexMeasure,
+)
 
 from ..modules.autoencoding.regularizers import AbstractRegularizer
 from ..modules.ema import LitEma
@@ -21,6 +26,13 @@ from ..util import (default, get_nested_attribute, get_obj_from_str,
                     instantiate_from_config)
 
 logpy = logging.getLogger(__name__)
+
+IMAGE_METRICS = (
+    FrechetInceptionDistance,
+    LearnedPerceptualImagePatchSimilarity,
+    PeakSignalNoiseRatio,
+    StructuralSimilarityIndexMeasure,
+)
 
 
 class AbstractAutoencoder(pl.LightningModule):
@@ -405,7 +417,6 @@ class AutoencodingEngine(AbstractAutoencoder):
         metrics = self.val_metrics.compute()
         if self.use_ema:
             metrics.update(self.val_ema_metrics.compute())
-
         self.log_dict(
             metrics,
             prog_bar=True,
@@ -414,7 +425,6 @@ class AutoencodingEngine(AbstractAutoencoder):
             on_epoch=True,
             sync_dist=True,
         )
-
         self.release_metrics("val_metrics", "val_ema_metrics")
 
     def on_test_epoch_start(self) -> None:
@@ -443,7 +453,6 @@ class AutoencodingEngine(AbstractAutoencoder):
 
     def on_test_epoch_end(self) -> None:
         test_metrics = self.test_metrics.compute()
-
         self.log_dict(
             test_metrics,
             prog_bar=True,
@@ -452,7 +461,6 @@ class AutoencodingEngine(AbstractAutoencoder):
             on_epoch=True,
             sync_dist=True,
         )
-
         self.release_metrics("test_metrics")
 
     def init_metrics(self, metrics_config: Dict):
@@ -513,11 +521,23 @@ class AutoencodingEngine(AbstractAutoencoder):
 
         with torch.amp.autocast(device_type=x.device.type, dtype=dtype, enabled=False):
             for metric in metrics.values():
-                if isinstance(metric, FrechetInceptionDistance):
-                    metric.update(x, real=True)
-                    metric.update(xrec, real=False)
+                if x.ndim == 5:
+                    if isinstance(metric, IMAGE_METRICS):
+                        x_flat = rearrange(x, "b c t h w -> (b t) c h w")
+                        xrec_flat = rearrange(xrec, "b c t h w -> (b t) c h w")
+                        if isinstance(metric, FrechetInceptionDistance):
+                            metric.update(x_flat, real=True)
+                            metric.update(xrec_flat, real=False)
+                        else:
+                            metric.update(xrec_flat, x_flat)
+                    else:
+                        metric.update(xrec, x)
                 else:
-                    metric.update(xrec, x)
+                    if isinstance(metric, FrechetInceptionDistance):
+                        metric.update(x, real=True)
+                        metric.update(xrec, real=False)
+                    else:
+                        metric.update(xrec, x)
 
     def get_param_groups(
         self, parameter_names: List[List[str]], optimizer_args: List[dict]
@@ -605,22 +625,22 @@ class AutoencodingEngine(AbstractAutoencoder):
         diff = 0.5 * torch.abs(torch.clamp(xrec, -1.0, 1.0) - x)
         diff.clamp_(0, 1.0)
         log["diff"] = 2.0 * diff - 1.0
-        # diff_boost shows location of small errors, by boosting their
-        # brightness.
+        # diff_boost shows location of small errors, by boosting their brightness.
         log["diff_boost"] = (
             2.0 * torch.clamp(self.diff_boost_factor * diff, 0.0, 1.0) - 1
         )
         if hasattr(self.loss, "log_images"):
             log.update(self.loss.log_images(x, xrec))
-        with self.ema_scope():
-            _, xrec_ema, _ = self(x, **additional_decode_kwargs)
-            log["reconstructions_ema"] = xrec_ema
-            diff_ema = 0.5 * torch.abs(torch.clamp(xrec_ema, -1.0, 1.0) - x)
-            diff_ema.clamp_(0, 1.0)
-            log["diff_ema"] = 2.0 * diff_ema - 1.0
-            log["diff_boost_ema"] = (
-                2.0 * torch.clamp(self.diff_boost_factor * diff_ema, 0.0, 1.0) - 1
-            )
+        if self.use_ema:
+            with self.ema_scope():
+                _, xrec_ema, _ = self(x, **additional_decode_kwargs)
+                log["reconstructions_ema"] = xrec_ema
+                diff_ema = 0.5 * torch.abs(torch.clamp(xrec_ema, -1.0, 1.0) - x)
+                diff_ema.clamp_(0, 1.0)
+                log["diff_ema"] = 2.0 * diff_ema - 1.0
+                log["diff_boost_ema"] = (
+                    2.0 * torch.clamp(self.diff_boost_factor * diff_ema, 0.0, 1.0) - 1
+                )
         if additional_log_kwargs:
             additional_decode_kwargs.update(additional_log_kwargs)
             _, xrec_add, _ = self(x, **additional_decode_kwargs)
@@ -646,9 +666,10 @@ class AutoencodingEngine(AbstractAutoencoder):
         log["reconstructions"] = xrec
         if hasattr(self.loss, "log_videos"):
             log.update(self.loss.log_videos(x, xrec))
-        with self.ema_scope():
-            _, xrec_ema, _ = self(x, **additional_decode_kwargs)
-            log["reconstructions_ema"] = xrec_ema
+        if self.use_ema:
+            with self.ema_scope():
+                _, xrec_ema, _ = self(x, **additional_decode_kwargs)
+                log["reconstructions_ema"] = xrec_ema
         if additional_log_kwargs:
             additional_decode_kwargs.update(additional_log_kwargs)
             _, xrec_add, _ = self(x, **additional_decode_kwargs)

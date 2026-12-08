@@ -203,10 +203,10 @@ class GeneralLPIPSWithDiscriminator(nn.Module):
         fig.tight_layout()
         fig.canvas.draw()
         # manually convert figure to numpy
-        cbar_np = np.frombuffer(fig.canvas.tostring_rgb(), dtype=np.uint8)
-        cbar_np = cbar_np.reshape(fig.canvas.get_width_height()[::-1] + (3,))
+        cbar_np = np.asarray(fig.canvas.buffer_rgba())[..., :3]
         cbar = torch.from_numpy(cbar_np.copy()).to(grid_logits.dtype) / 255.0
         cbar = rearrange(cbar, "h w c -> c h w").to(grid_logits.device)
+        plt.close(fig)
 
         # Add colorbar to plot
         annotated_grid = torch.cat((grid_logits, cbar), dim=1)
