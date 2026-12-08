@@ -47,6 +47,7 @@ lpips:
         <pre><code>rfid:
   target: torchmetrics.image.fid.FrechetInceptionDistance
   params:
+    feature: 2048
     normalize: true</code></pre>
       </td>
     </tr>

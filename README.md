@@ -75,35 +75,6 @@ torchrun --nproc_per_node=${NUM_GPUS} --nnodes=${NUM_NODES} main.py \
     --logdir eval/autoencoder_kl_32x32x4 \
 ```
 
-We provide a script to evaluate the reconstruction quality of the trained model. `--resume` provides a convenient way to load the checkpoint from the log directory.
-
-We introduce multi-GPU and multi-thread method for faster evaluation.
-
-The default dataset is ImageNet. You can change the dataset by modifying the `--datadir` in the command line and the evaluation script.
-
-```bash
-NUM_GPUS=4
-NUM_NODES=1
-
-torchrun --nproc_per_node=${NUM_GPUS} --nnodes=${NUM_NODES} eval.py \
-    --resume logs/autoencoder_kl_32x32x4 \
-    --base configs/autoencoder_kl_32x32x4.yaml \
-    --logdir eval/autoencoder_kl_32x32x4 \
-    --datadir /path/to/ImageNet \
-    --image_size 256 \
-    --batch_size 16 \
-    --num_workers 16 \
-```
-
-You can evaluate huggingface weights by enabling `use_hf`:
-
-```bash
-torchrun --nproc_per_node=${NUM_GPUS} --nnodes=${NUM_NODES} eval.py \
-    --resume stabilityai/sd-vae-ft-mse \
-    --use_hf \
-    ...
-```
-
 Here are the evaluation results on ImageNet.
 
 | Model         | rFID  | PSNR   | SSIM  | LPIPS |
@@ -111,34 +82,6 @@ Here are the evaluation results on ImageNet.
 | sd-vae-ft-mse | 0.692 | 26.910 | 0.772 | 0.130 |
 | sdxl-vae      | 0.665 | 27.376 | 0.794 | 0.122 |
 | flux-vae      | 0.165 | 32.871 | 0.924 | 0.045 |
-
-### Converting to diffusers
-
-[huggingface/diffusers](https://github.com/huggingface/diffusers) is a library for diffusion models. It provides a script [convert_vae_pt_to_diffusers.py
-](https://github.com/huggingface/diffusers/blob/main/scripts/convert_vae_pt_to_diffusers.py) to convert a PyTorch Lightning model to a diffusers model.
-
-Currently, the script is not updated for all kinds of VAE models, just for SD VAE.
-
-```bash
-python convert_vae_pt_to_diffusers.py \
-    --vae_path logs/autoencoder_kl_32x32x4/checkpoints/last.ckpt \
-    --dump_path autoencoder_kl_32x32x4 \
-```
-
-To calculate `scaling_factor` and `shift_factor` in `AutoencoderKL`, we provide a script:
-
-```bash
-NUM_GPUS=4
-NUM_NODES=1
-
-torchrun --nproc_per_node=${NUM_GPUS} --nnodes=${NUM_NODES} factor.py \
-    --resume stabilityai/sd-vae-ft-mse \
-    --use_hf \
-    --datadir /path/to/ImageNet \
-    --image_size 256 \
-    --batch_size 16 \
-    --num_workers 16 \
-```
 
 ## Guidance
 
