@@ -9,6 +9,7 @@
 | FLUX.1 VAE | [flux_ae.yaml](../configs/flux_ae.yaml) |
 | FLUX.2 VAE | [diffusers_autoencoder_kl_flux2.yaml](../configs/diffusers_autoencoder_kl_flux2.yaml) |
 | Qwen-Image VAE | [diffusers_autoencoder_kl_qwenimage.yaml](../configs/diffusers_autoencoder_kl_qwenimage.yaml) |
+| HunyuanImage 2.1 VAE | [diffusers_autoencoder_kl_hunyuanimage.yaml](../configs/diffusers_autoencoder_kl_hunyuanimage.yaml) |
 | DC-AE | [diffusers_autoencoder_dc.yaml](../configs/diffusers_autoencoder_dc.yaml) |
 | RAE | [diffusers_autoencoder_rae.yaml](../configs/diffusers_autoencoder_rae.yaml) |
 | VA-VAE | [vavae_f16d32.yaml](../configs/vavae_f16d32.yaml) |
