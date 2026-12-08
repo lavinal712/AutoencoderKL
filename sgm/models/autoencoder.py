@@ -20,6 +20,7 @@ from torchmetrics.image import (
     StructuralSimilarityIndexMeasure,
 )
 
+from ..modules.autoencoding.metrics.fvd import FrechetVideoDistance
 from ..modules.autoencoding.regularizers import AbstractRegularizer
 from ..modules.ema import LitEma
 from ..util import (default, get_nested_attribute, get_obj_from_str,
@@ -530,6 +531,9 @@ class AutoencodingEngine(AbstractAutoencoder):
                             metric.update(xrec_flat, real=False)
                         else:
                             metric.update(xrec_flat, x_flat)
+                    elif isinstance(metric, FrechetVideoDistance):
+                        metric.update(x, real=True)
+                        metric.update(xrec, real=False)
                     else:
                         metric.update(xrec, x)
                 else:

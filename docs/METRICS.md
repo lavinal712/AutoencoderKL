@@ -51,5 +51,14 @@ lpips:
     normalize: true</code></pre>
       </td>
     </tr>
+    <tr>
+      <td>Reconstruction FVD (rFVD)</td>
+      <td>
+        <pre><code>rfvd:
+  target: sgm.modules.autoencoding.metrics.fvd.FrechetVideoDistance
+  params:
+    normalize: true</code></pre>
+      </td>
+    </tr>
   </tbody>
 </table>
