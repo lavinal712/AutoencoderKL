@@ -63,6 +63,8 @@ class GeneralLPIPSWithDiscriminator(nn.Module):
         regularization_weights: Union[None, Dict[str, float]] = None,
         additional_log_keys: Optional[List[str]] = None,
         discriminator_config: Optional[Dict] = None,
+        rec_losses: Optional[Dict[str, Dict]] = None,
+        aux_losses: Optional[Dict[str, Dict]] = None,
     ):
         super().__init__()
         self.dims = dims
@@ -118,13 +120,29 @@ class GeneralLPIPSWithDiscriminator(nn.Module):
         self.additional_log_keys = set(default(additional_log_keys, []))
         self.additional_log_keys.update(set(self.regularization_weights.keys()))
 
+        # extra loss
+        self.rec_losses = nn.ModuleDict()
+        self.aux_losses = nn.ModuleDict()
+        for losses, configs in (
+            (self.rec_losses, default(rec_losses, {})),
+            (self.aux_losses, default(aux_losses, {})),
+        ):
+            for name, config in configs.items():
+                loss_fn = instantiate_from_config(config)
+                losses[name] = loss_fn
+                for key in getattr(loss_fn, "forward_keys", []):
+                    if key not in self.forward_keys:
+                        self.forward_keys.append(key)
+
     def get_trainable_parameters(self) -> Iterator[nn.Parameter]:
         return self.discriminator.parameters()
 
     def get_trainable_autoencoder_parameters(self) -> Iterator[nn.Parameter]:
         if self.learn_logvar:
             yield self.logvar
-        yield from ()
+        for loss_fn in (*self.rec_losses.values(), *self.aux_losses.values()):
+            if hasattr(loss_fn, "get_trainable_autoencoder_parameters"):
+                yield from loss_fn.get_trainable_autoencoder_parameters()
 
     def train(self, mode: bool = True):
         super().train(mode)
@@ -256,6 +274,7 @@ class GeneralLPIPSWithDiscriminator(nn.Module):
         last_layer: torch.Tensor,
         split: str = "train",
         weights: Union[None, float, torch.Tensor] = None,
+        **kwargs,
     ) -> Tuple[torch.Tensor, dict]:
         if self.scale_input_to_tgt_size:
             assert self.dims == 2
@@ -265,28 +284,26 @@ class GeneralLPIPSWithDiscriminator(nn.Module):
 
         # now the GAN part
         if optimizer_idx == 0:
-            t = 1
+            log = dict()
             if self.dims > 2:
-                t = inputs.shape[2]
-                inputs, reconstructions = map(
-                    lambda x: rearrange(x, "b c t h w -> (b t) c h w"),
+                inputs_2d, reconstructions_2d = map(
+                    lambda x: rearrange(x, "b c t h w -> (b t) c h w").contiguous(),
                     (inputs, reconstructions),
                 )
+            else:
+                inputs_2d, reconstructions_2d = inputs, reconstructions
 
-            rec_loss = self.pixel_loss(inputs.contiguous(), reconstructions.contiguous())
+            rec_loss = self.pixel_loss(inputs_2d, reconstructions_2d)
             if self.perceptual_weight > 0:
-                p_loss = self.perceptual_loss(
-                    inputs.contiguous(), reconstructions.contiguous()
-                )
+                p_loss = self.perceptual_loss(inputs_2d, reconstructions_2d)
                 rec_loss = rec_loss + self.perceptual_weight * p_loss
 
-            nll_loss, weighted_nll_loss = self.get_nll_loss(rec_loss, weights, self.use_mean)
+            for name, loss_fn in self.rec_losses.items():
+                extra_loss = loss_fn(inputs, reconstructions)
+                rec_loss = rec_loss + extra_loss
+                log[f"{split}/loss/{name}"] = extra_loss.detach().mean()
 
-            if self.dims > 2:
-                inputs, reconstructions = map(
-                    lambda x: rearrange(x, "(b t) c h w -> b c t h w", t=t),
-                    (inputs, reconstructions),
-                )
+            nll_loss, weighted_nll_loss = self.get_nll_loss(rec_loss, weights, self.use_mean)
 
             # generator update
             if global_step >= self.discriminator_iter_start or not self.training:
@@ -314,12 +331,26 @@ class GeneralLPIPSWithDiscriminator(nn.Module):
             disc_factor = torch.tensor(disc_factor, device=inputs.device)
 
             loss = weighted_nll_loss + d_weight * disc_factor * g_loss
-            log = dict()
             for k in regularization_log:
                 if k in self.regularization_weights:
                     loss = loss + self.regularization_weights[k] * regularization_log[k]
                 if k in self.additional_log_keys:
                     log[f"{split}/{k}"] = regularization_log[k].detach().float().mean()
+
+            for name, loss_fn in self.aux_losses.items():
+                aux_out = loss_fn(
+                    inputs,
+                    reconstructions,
+                    regularization_log=regularization_log,
+                    **kwargs,
+                )
+                if isinstance(aux_out, tuple):
+                    aux_loss, aux_log = aux_out
+                    log.update(aux_log)
+                else:
+                    aux_loss = aux_out
+                    log[f"{split}/loss/{name}"] = aux_loss.detach().mean()
+                loss = loss + aux_loss
 
             log.update(
                 {
