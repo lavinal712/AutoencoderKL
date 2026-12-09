@@ -6,7 +6,7 @@ import torch.nn.functional as F
 from diffusers import AutoencoderKL as DiffusersAutoencoderKL
 
 from ....util import default
-from .discriminator_loss import GeneralLPIPSWithDiscriminator
+from .discriminator_loss import GeneralLPIPSWithDiscriminator, build_pixel_loss
 
 
 class DistillationLoss(nn.Module):
@@ -15,7 +15,7 @@ class DistillationLoss(nn.Module):
         pretrained_model_name_or_path: Optional[str] = None,
         latent_weight: float = 1.0,
         logvar_weight: float = 0.1,
-        pixel_loss: str = "l1",
+        pixel_loss: Union[str, Dict[str, float]] = "l1",
         **kwargs,
     ):
         super().__init__()
@@ -28,11 +28,7 @@ class DistillationLoss(nn.Module):
         self.teacher.requires_grad_(False)
         self.teacher.eval()
 
-        assert pixel_loss in ["l1", "l2"]
-        if pixel_loss == "l1":
-            self.pixel_loss = lambda x, y: F.l1_loss(x, y, reduction="none")
-        else:
-            self.pixel_loss = lambda x, y: F.mse_loss(x, y, reduction="none")
+        self.pixel_loss = build_pixel_loss(pixel_loss)
         self.latent_weight = latent_weight
         self.logvar_weight = logvar_weight
 

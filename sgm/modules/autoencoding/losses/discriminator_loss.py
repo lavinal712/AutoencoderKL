@@ -20,6 +20,28 @@ from ..lpips.vqperceptual import (
 )
 
 
+def build_pixel_loss(pixel_loss: Union[str, Dict[str, float]]):
+    if isinstance(pixel_loss, str):
+        assert pixel_loss in ["l1", "l2"]
+        if pixel_loss == "l1":
+            return lambda x, y: F.l1_loss(x, y, reduction="none")
+        else:
+            return lambda x, y: F.mse_loss(x, y, reduction="none")
+
+    assert set(pixel_loss.keys()).issubset({"l1", "l2"}) and len(pixel_loss) > 0
+    l1_weight = pixel_loss.get("l1", 0.0)
+    l2_weight = pixel_loss.get("l2", 0.0)
+    assert l1_weight >= 0.0 and l2_weight >= 0.0 and (l1_weight + l2_weight) > 0.0
+    if l1_weight > 0.0 and l2_weight > 0.0:
+        return lambda x, y, w1=l1_weight, w2=l2_weight: (
+            w1 * F.l1_loss(x, y, reduction="none") + w2 * F.mse_loss(x, y, reduction="none")
+        )
+    elif l1_weight > 0.0:
+        return lambda x, y, w1=l1_weight: w1 * F.l1_loss(x, y, reduction="none")
+    else:
+        return lambda x, y, w2=l2_weight: w2 * F.mse_loss(x, y, reduction="none")
+
+
 class GeneralLPIPSWithDiscriminator(nn.Module):
     def __init__(
         self,
@@ -31,7 +53,7 @@ class GeneralLPIPSWithDiscriminator(nn.Module):
         disc_factor: float = 1.0,
         disc_weight: float = 1.0,
         perceptual_weight: float = 1.0,
-        pixel_loss: str = "l1",
+        pixel_loss: Union[str, Dict[str, float]] = "l1",
         disc_loss: str = "hinge",
         gen_loss: str = "hinge",
         scale_input_to_tgt_size: bool = False,
@@ -51,13 +73,9 @@ class GeneralLPIPSWithDiscriminator(nn.Module):
                 f"independently."
             )
         self.scale_input_to_tgt_size = scale_input_to_tgt_size
-        assert pixel_loss in ["l1", "l2"]
         assert disc_loss in ["hinge", "vanilla"]
         assert gen_loss in ["hinge", "non_saturating"]
-        if pixel_loss == "l1":
-            self.pixel_loss = lambda x, y: F.l1_loss(x, y, reduction="none")
-        else:
-            self.pixel_loss = lambda x, y: F.mse_loss(x, y, reduction="none")
+        self.pixel_loss = build_pixel_loss(pixel_loss)
         self.perceptual_loss = LPIPS().eval()
         self.perceptual_weight = perceptual_weight
         # output log variance
