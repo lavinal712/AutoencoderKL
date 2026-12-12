@@ -98,12 +98,6 @@ class DiffusersAutoencoderKLWrapper(AutoencodingEngine):
                 params += list(m.parameters())
         return params
 
-    def train(self, mode: bool = True):
-        super().train(mode)
-        if hasattr(self.regularization, "sample"):
-            self.regularization.sample = mode
-        return self
-
     @torch.no_grad()
     def save_pretrained(self, save_dir, safe_serialization=True):
         vae = DiffusersAutoencoderKL.from_config(self.config)
@@ -311,12 +305,6 @@ class DiffusersAutoencoderKLWanWrapper(AutoencodingEngine):
             if m is not None:
                 params += list(m.parameters())
         return params
-
-    def train(self, mode: bool = True):
-        super().train(mode)
-        if hasattr(self.regularization, "sample"):
-            self.regularization.sample = mode
-        return self
 
     @torch.no_grad()
     def save_pretrained(self, save_dir, safe_serialization=True):
@@ -712,12 +700,6 @@ class DiffusersAutoencoderKLQwenImageWrapper(AutoencodingEngine):
                 params += list(m.parameters())
         return params
 
-    def train(self, mode: bool = True):
-        super().train(mode)
-        if hasattr(self.regularization, "sample"):
-            self.regularization.sample = mode
-        return self
-
     @torch.no_grad()
     def save_pretrained(self, save_dir, safe_serialization=True):
         vae = DiffusersAutoencoderKLQwenImage.from_config(self.config)
@@ -812,8 +794,6 @@ class DiffusersAutoencoderKLFlux2Wrapper(AutoencodingEngine):
     def train(self, mode: bool = True):
         super().train(mode)
         self.bn.eval()
-        if hasattr(self.regularization, "sample"):
-            self.regularization.sample = mode
         return self
 
     @torch.no_grad()
@@ -946,12 +926,6 @@ class DiffusersAutoencoderKLCogVideoXWrapper(AutoencodingEngine):
             if m is not None:
                 params += list(m.parameters())
         return params
-
-    def train(self, mode: bool = True):
-        super().train(mode)
-        if hasattr(self.regularization, "sample"):
-            self.regularization.sample = mode
-        return self
 
     @torch.no_grad()
     def save_pretrained(self, save_dir, safe_serialization=True):
@@ -1131,12 +1105,6 @@ class DiffusersAutoencoderKLMiniMaxH3Wrapper(AutoencodingEngine):
                 params += list(m.parameters())
         return params
 
-    def train(self, mode: bool = True):
-        super().train(mode)
-        if hasattr(self.regularization, "sample"):
-            self.regularization.sample = mode
-        return self
-
     @torch.no_grad()
     def save_pretrained(self, save_dir, safe_serialization=True):
         vae = DiffusersAutoencoderKLMiniMaxH3.from_config(self.config)
@@ -1217,12 +1185,6 @@ class DiffusersAutoencoderKLHunyuanImageWrapper(AutoencodingEngine):
     def get_autoencoder_params(self):
         params = list(super().get_autoencoder_params())
         return params
-
-    def train(self, mode: bool = True):
-        super().train(mode)
-        if hasattr(self.regularization, "sample"):
-            self.regularization.sample = mode
-        return self
 
     @torch.no_grad()
     def save_pretrained(self, save_dir, safe_serialization=True):
