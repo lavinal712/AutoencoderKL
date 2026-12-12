@@ -20,26 +20,51 @@ from ..lpips.vqperceptual import (
 )
 
 
-def build_pixel_loss(pixel_loss: Union[str, Dict[str, float]]):
-    if isinstance(pixel_loss, str):
-        assert pixel_loss in ["l1", "l2"]
-        if pixel_loss == "l1":
-            return lambda x, y: F.l1_loss(x, y, reduction="none")
-        else:
-            return lambda x, y: F.mse_loss(x, y, reduction="none")
-
-    assert set(pixel_loss.keys()).issubset({"l1", "l2"}) and len(pixel_loss) > 0
-    l1_weight = pixel_loss.get("l1", 0.0)
-    l2_weight = pixel_loss.get("l2", 0.0)
-    assert l1_weight >= 0.0 and l2_weight >= 0.0 and (l1_weight + l2_weight) > 0.0
-    if l1_weight > 0.0 and l2_weight > 0.0:
-        return lambda x, y, w1=l1_weight, w2=l2_weight: (
-            w1 * F.l1_loss(x, y, reduction="none") + w2 * F.mse_loss(x, y, reduction="none")
-        )
-    elif l1_weight > 0.0:
-        return lambda x, y, w1=l1_weight: w1 * F.l1_loss(x, y, reduction="none")
+def charbonnier_loss(
+    input: torch.Tensor,
+    target: torch.Tensor,
+    reduction: str = "mean",
+    eps: float = 1e-3,
+) -> torch.Tensor:
+    loss = torch.sqrt((input - target).square() + eps * eps)
+    if reduction == "none":
+        return loss
+    elif reduction == "mean":
+        return loss.mean()
+    elif reduction == "sum":
+        return loss.sum()
     else:
-        return lambda x, y, w2=l2_weight: w2 * F.mse_loss(x, y, reduction="none")
+        raise ValueError(f"Unsupported reduction: {reduction}")
+
+
+def build_pixel_loss(pixel_loss: Union[str, Dict[str, float]]):
+    loss_fns = {
+        "l1": lambda x, y: F.l1_loss(x, y, reduction="none"),
+        "l2": lambda x, y: F.mse_loss(x, y, reduction="none"),
+        "charbonnier": lambda x, y: charbonnier_loss(x, y, reduction="none"),
+    }
+    if isinstance(pixel_loss, str):
+        assert pixel_loss in loss_fns
+        return loss_fns[pixel_loss]
+
+    assert set(pixel_loss.keys()).issubset(loss_fns.keys()) and len(pixel_loss) > 0
+    weights = {name: pixel_loss.get(name, 0.0) for name in loss_fns}
+    assert all(w >= 0.0 for w in weights.values()) and sum(weights.values()) > 0.0
+    active_losses = [
+        (weight, loss_fns[name]) for name, weight in weights.items() if weight > 0.0
+    ]
+    if len(active_losses) == 1:
+        weight, loss_fn = active_losses[0]
+        return lambda x, y: weight * loss_fn(x, y)
+
+    # combine loss
+    def combined_loss(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+        loss = active_losses[0][0] * active_losses[0][1](x, y)
+        for weight, loss_fn in active_losses[1:]:
+            loss = loss + weight * loss_fn(x, y)
+        return loss
+
+    return combined_loss
 
 
 class GeneralLPIPSWithDiscriminator(nn.Module):

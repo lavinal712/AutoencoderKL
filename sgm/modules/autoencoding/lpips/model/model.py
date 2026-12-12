@@ -2,6 +2,7 @@ import functools
 
 import torch
 import torch.nn as nn
+from torch.nn.utils.parametrizations import spectral_norm
 
 
 class ActNorm(nn.Module):
@@ -175,7 +176,15 @@ class NLayerDiscriminator(nn.Module):
 
 class NLayerDiscriminator3D(nn.Module):
     """Defines a 3D PatchGAN discriminator as in Pix2Pix but for 3D inputs."""
-    def __init__(self, input_nc=1, ndf=64, n_layers=3, use_actnorm=False):
+    def __init__(
+        self,
+        input_nc: int = 1,
+        ndf: int = 64,
+        n_layers: int = 3,
+        use_actnorm: bool = False,
+        norm_type: str = "batch",
+        use_spectral_norm: bool = False,
+    ):
         """
         Construct a 3D PatchGAN discriminator
 
@@ -186,16 +195,19 @@ class NLayerDiscriminator3D(nn.Module):
             norm_layer      -- normalization layer
         """
         super(NLayerDiscriminator3D, self).__init__()
-        if not use_actnorm:
+        if use_actnorm:
+            raise NotImplementedError("ActNorm is not supported for 3D inputs.")
+        if norm_type == "batch":
             norm_layer = nn.BatchNorm3d
+        elif norm_type == "instance":
+            norm_layer = functools.partial(nn.InstanceNorm3d, affine=True)
+        elif norm_type == "group":
+            norm_layer = functools.partial(nn.GroupNorm, 32)
+        elif norm_type == "none":
+            norm_layer = nn.Identity
         else:
-            raise NotImplementedError("Not implemented.")
-        if (
-            type(norm_layer) == functools.partial
-        ):  # no need to use bias as BatchNorm3d has affine parameters
-            use_bias = norm_layer.func != nn.BatchNorm3d
-        else:
-            use_bias = norm_layer != nn.BatchNorm3d
+            raise ValueError(f"Unsupported norm type: {norm_type}")
+        use_bias = norm_type == "none"
 
         kw = 3
         padw = 1
@@ -243,10 +255,15 @@ class NLayerDiscriminator3D(nn.Module):
 
         self.apply(self._init_weights)
 
+        if use_spectral_norm:
+            for module in self.main:
+                if isinstance(module, nn.Conv3d):
+                    spectral_norm(module)
+
     def _init_weights(self, module):
         if isinstance(module, nn.Conv3d):
             nn.init.normal_(module.weight.data, 0.0, 0.02)
-        elif isinstance(module, nn.BatchNorm3d):
+        elif isinstance(module, (nn.BatchNorm3d, nn.InstanceNorm3d, nn.GroupNorm)):
             nn.init.normal_(module.weight.data, 1.0, 0.02)
             nn.init.constant_(module.bias.data, 0)
 
