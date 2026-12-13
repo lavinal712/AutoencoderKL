@@ -249,10 +249,10 @@ class VectorQuantizer(AbstractQuantizer):
         self,
         z: torch.Tensor,
     ) -> Tuple[torch.Tensor, Dict]:
-        do_reshape = z.ndim == 4
+        do_reshape = z.ndim >= 4
         if do_reshape:
-            # reshape z -> (batch, height, width, channel) and flatten
-            z = rearrange(z, "b c h w -> b h w c").contiguous()
+            # reshape z -> (batch, ..., channel) and flatten
+            z = rearrange(z, "b c ... -> b ... c").contiguous()
         else:
             assert z.ndim < 4, "No reshaping strategy for inputs > 4 dimensions defined"
             z = z.contiguous()
@@ -270,8 +270,7 @@ class VectorQuantizer(AbstractQuantizer):
             z_flattened,
             embedding.t(),
             alpha=-2.0,
-        )
-        d.add_(torch.sum(z_flattened**2, dim=1, keepdim=True))
+        )  # omit ||z||² since it is constant across codebook entries
 
         min_encoding_indices = torch.argmin(d, dim=1)
         z_q = F.embedding(min_encoding_indices, embedding).view(z.shape)
@@ -298,7 +297,7 @@ class VectorQuantizer(AbstractQuantizer):
 
         # reshape back to match original input shape
         if do_reshape:
-            z_q = rearrange(z_q, "b h w c -> b c h w").contiguous()
+            z_q = rearrange(z_q, "b ... c -> b c ...").contiguous()
 
         if self.remap is not None:
             min_encoding_indices = min_encoding_indices.reshape(
@@ -310,12 +309,10 @@ class VectorQuantizer(AbstractQuantizer):
         if self.sane_index_shape:
             if do_reshape:
                 min_encoding_indices = min_encoding_indices.reshape(
-                    z_q.shape[0], z_q.shape[2], z_q.shape[3]
+                    z_q.shape[0], *z_q.shape[2:]
                 )
             else:
-                min_encoding_indices = rearrange(
-                    min_encoding_indices, "(b s) 1 -> b s", b=z_q.shape[0]
-                )
+                min_encoding_indices = min_encoding_indices.reshape(z_q.shape[:-1])
 
         loss_dict["min_encoding_indices"] = min_encoding_indices
 
@@ -324,7 +321,7 @@ class VectorQuantizer(AbstractQuantizer):
     def get_codebook_entry(
         self, indices: torch.Tensor, shape: Optional[Tuple[int, ...]] = None
     ) -> torch.Tensor:
-        # shape specifying (batch, height, width, channel)
+        # shape specifying (batch, ..., channel)
         if self.remap is not None:
             assert shape is not None, "Need to give shape for remap"
             indices = indices.reshape(shape[0], -1)  # add batch axis
@@ -341,7 +338,7 @@ class VectorQuantizer(AbstractQuantizer):
         if shape is not None:
             z_q = z_q.reshape(shape)
             # reshape back to match original input shape
-            z_q = z_q.permute(0, 3, 1, 2).contiguous()
+            z_q = rearrange(z_q, "b ... c -> b c ...").contiguous()
 
         return z_q
 
@@ -440,9 +437,8 @@ class EMAVectorQuantizer(AbstractQuantizer):
         z: torch.Tensor,
         return_encodings: bool = False,
     ) -> Tuple[torch.Tensor, Dict]:
-        # reshape z -> (batch, height, width, channel) and flatten
-        # z, 'b c h w -> b h w c'
-        z = rearrange(z, "b c h w -> b h w c")
+        # reshape z -> (batch, ..., channel) and flatten
+        z = rearrange(z, "b c ... -> b ... c").contiguous()
         z_flattened = z.reshape(-1, self.codebook_dim)
 
         # distances from z to embeddings e_j (z - e)^2 = z^2 + e^2 - 2 e * z
@@ -451,8 +447,7 @@ class EMAVectorQuantizer(AbstractQuantizer):
             z_flattened,
             self.embedding.weight.t(),
             alpha=-2.0,
-        )
-        d.add_(z_flattened.pow(2).sum(dim=1, keepdim=True))
+        )  # omit ||z||² since it is constant across codebook entries
 
         encoding_indices = torch.argmin(d, dim=1)
 
@@ -487,8 +482,7 @@ class EMAVectorQuantizer(AbstractQuantizer):
         z_q = z + (z_q - z).detach()
 
         # reshape back to match original input shape
-        # z_q, 'b h w c -> b c h w'
-        z_q = rearrange(z_q, "b h w c -> b c h w")
+        z_q = rearrange(z_q, "b ... c -> b c ...").contiguous()
 
         out_dict = {
             self.loss_key: loss,
@@ -512,7 +506,7 @@ class EMAVectorQuantizer(AbstractQuantizer):
     def get_codebook_entry(
         self, indices: torch.Tensor, shape: Optional[Tuple[int, ...]] = None
     ) -> torch.Tensor:
-        # shape specifying (batch, height, width, channel)
+        # shape specifying (batch, ..., channel)
         if self.remap is not None:
             assert shape is not None, "Need to give shape for remap"
             indices = indices.reshape(shape[0], -1)  # add batch axis
@@ -525,7 +519,7 @@ class EMAVectorQuantizer(AbstractQuantizer):
         if shape is not None:
             z_q = z_q.view(shape)
             # reshape back to match original input shape
-            z_q = z_q.permute(0, 3, 1, 2).contiguous()
+            z_q = rearrange(z_q, "b ... c -> b c ...").contiguous()
 
         return z_q
 
@@ -685,9 +679,9 @@ class FiniteScalarQuantizer(AbstractQuantizer):
         return z + (zhat - z).detach()
 
     def forward(self, z: torch.Tensor) -> Tuple[torch.Tensor, Dict]:
-        is_image = z.ndim == 4
+        is_image_or_video = z.ndim >= 4
         input_shape = z.shape
-        if is_image:
+        if is_image_or_video:
             z = rearrange(z, "b d ... -> b ... d").contiguous()
 
         z = z.reshape(z.shape[0], -1, self.dim)
@@ -704,7 +698,7 @@ class FiniteScalarQuantizer(AbstractQuantizer):
         z_q = rearrange(z_q, "b n c d -> b n (c d)")
         z_q = self.project_out(z_q)
 
-        if is_image:
+        if is_image_or_video:
             z_q = z_q.reshape(input_shape[0], *input_shape[2:], self.dim)
             z_q = rearrange(z_q, "b ... d -> b d ...").contiguous()
             indices = indices.reshape(
@@ -728,10 +722,10 @@ class FiniteScalarQuantizer(AbstractQuantizer):
         self, indices: torch.Tensor, shape: Optional[Tuple[int, ...]] = None
     ) -> torch.Tensor:
         if shape is None:
-            is_image = indices.ndim >= 3 + int(self.keep_num_codebooks_dim)
+            is_image_or_video = indices.ndim >= 3 + int(self.keep_num_codebooks_dim)
         else:
-            assert len(shape) == 4, "Shape must be (batch, height, width, channels)"
-            is_image = True
+            assert len(shape) >= 4, "Shape must be (batch, ..., channels)"
+            is_image_or_video = True
 
             if self.keep_num_codebooks_dim:
                 indices = indices.reshape(-1, self.num_codebooks)
@@ -752,7 +746,7 @@ class FiniteScalarQuantizer(AbstractQuantizer):
 
         if shape is not None:
             z_q = z_q.reshape(shape)
-        if is_image:
+        if is_image_or_video:
             z_q = rearrange(z_q, "b ... d -> b d ...").contiguous()
 
         return z_q
@@ -965,4 +959,153 @@ class LookupFreeQuantizer(AbstractQuantizer):
         z_q = self.project_out(z_q)
         if is_image_or_video:
             z_q = rearrange(z_q, "b ... d -> b d ...").contiguous()
+        return z_q
+
+
+class SimVQ(AbstractQuantizer):
+    def __init__(
+        self,
+        n_e: int,
+        e_dim: int,
+        beta: float = 0.25,
+        freeze_codebook: bool = True,
+        remap: Optional[str] = None,
+        unknown_index: str = "random",
+        sane_index_shape: bool = False,
+        legacy: bool = False,
+        log_perplexity: bool = False,
+        l2_norm: bool = False,
+        loss_key: str = "loss/vq",
+    ):
+        super().__init__()
+        self.n_e = n_e
+        self.e_dim = e_dim
+        self.beta = beta
+        self.freeze_codebook = freeze_codebook
+        self.legacy = legacy
+        self.l2_norm = l2_norm
+        self.loss_key = loss_key
+
+        self.embedding = nn.Embedding(self.n_e, self.e_dim)
+        nn.init.normal_(self.embedding.weight, mean=0.0, std=self.e_dim**-0.5)
+        if self.freeze_codebook:
+            self.embedding.weight.requires_grad_(False)
+
+        self.embedding_proj = nn.Linear(self.e_dim, self.e_dim)
+
+        self.remap = remap
+        if self.remap is not None:
+            self.register_buffer("used", torch.tensor(np.load(self.remap)))
+            self.re_embed = self.used.shape[0]
+        else:
+            self.used = None
+            self.re_embed = n_e
+        if unknown_index == "extra":
+            self.unknown_index = self.re_embed
+            self.re_embed = self.re_embed + 1
+        else:
+            assert unknown_index == "random" or isinstance(
+                unknown_index, int
+            ), "unknown index needs to be 'random', 'extra' or any integer"
+            self.unknown_index = unknown_index  # "random" or "extra" or integer
+        if self.remap is not None:
+            logpy.info(
+                f"Remapping {self.n_e} indices to {self.re_embed} indices. "
+                f"Using {self.unknown_index} for unknown indices."
+            )
+
+        self.sane_index_shape = sane_index_shape
+        self.log_perplexity = log_perplexity
+
+    def forward(
+        self,
+        z: torch.Tensor,
+    ) -> Tuple[torch.Tensor, Dict]:
+        do_reshape = z.ndim >= 4
+        if do_reshape:
+            # reshape z -> (batch, ..., channel) and flatten
+            z = rearrange(z, "b c ... -> b ... c").contiguous()
+        else:
+            z = z.contiguous()
+
+        embedding = self.embedding_proj(self.embedding.weight)
+        if self.l2_norm:
+            z = F.normalize(z, p=2, dim=-1)
+            embedding = F.normalize(embedding, p=2, dim=-1)
+
+        z_flattened = z.view(-1, self.e_dim)
+        # distances from z to embeddings e_j (z - e)^2 = z^2 + e^2 - 2 e * z
+        d = torch.addmm(
+            torch.sum(embedding**2, dim=1),
+            z_flattened,
+            embedding.t(),
+            alpha=-2.0,
+        )  # omit ||z||² since it is constant across codebook entries
+
+        min_encoding_indices = torch.argmin(d, dim=1)
+        z_q = F.embedding(min_encoding_indices, embedding).view(z.shape)
+        loss_dict = {}
+        if self.log_perplexity:
+            perplexity, cluster_usage = measure_perplexity(
+                min_encoding_indices.detach(), self.n_e, self.training
+            )
+            loss_dict.update({"perplexity": perplexity, "cluster_usage": cluster_usage})
+
+        # compute loss for embedding
+        if not self.legacy:
+            loss = self.beta * torch.mean((z_q.detach() - z) ** 2) + torch.mean(
+                (z_q - z.detach()) ** 2
+            )
+        else:
+            loss = torch.mean((z_q.detach() - z) ** 2) + self.beta * torch.mean(
+                (z_q - z.detach()) ** 2
+            )
+        loss_dict[self.loss_key] = loss
+
+        # preserve gradients
+        z_q = z + (z_q - z).detach()
+
+        # reshape back to match original input shape
+        if do_reshape:
+            z_q = rearrange(z_q, "b ... c -> b c ...").contiguous()
+
+        if self.remap is not None:
+            min_encoding_indices = min_encoding_indices.reshape(z.shape[0], -1)
+            min_encoding_indices = self.remap_to_used(min_encoding_indices)
+            min_encoding_indices = min_encoding_indices.reshape(-1, 1)
+
+        if self.sane_index_shape:
+            if do_reshape:
+                min_encoding_indices = min_encoding_indices.reshape(
+                    z_q.shape[0], *z_q.shape[2:]
+                )
+            else:
+                min_encoding_indices = min_encoding_indices.reshape(z_q.shape[:-1])
+
+        loss_dict["min_encoding_indices"] = min_encoding_indices
+
+        return z_q, loss_dict
+
+    def get_codebook_entry(
+        self, indices: torch.Tensor, shape: Optional[Tuple[int, ...]] = None
+    ) -> torch.Tensor:
+        # shape specifying (batch, ..., channel)
+        if self.remap is not None:
+            assert shape is not None, "Need to give shape for remap"
+            indices = indices.reshape(shape[0], -1)
+            indices = self.unmap_to_all(indices)
+            indices = indices.reshape(-1)
+
+        # get quantized latent vectors
+        embedding = self.embedding_proj(self.embedding.weight)
+        if self.l2_norm:
+            embedding = F.normalize(embedding, p=2, dim=-1)
+        z_q = F.embedding(indices, embedding)
+
+        if shape is not None:
+            z_q = z_q.reshape(shape)
+            # reshape back to match original input shape
+            if len(shape) >= 4:
+                z_q = rearrange(z_q, "b ... c -> b c ...").contiguous()
+
         return z_q
