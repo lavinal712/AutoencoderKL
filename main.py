@@ -29,8 +29,6 @@ from swanlab.integration.pytorch_lightning import SwanLabLogger
 
 from sgm.util import exists, instantiate_from_config, isheatmap
 
-MULTINODE_HACKS = True
-
 
 def default_trainer_args():
     argspec = dict(inspect.signature(Trainer.__init__).parameters)
@@ -281,10 +279,7 @@ class SetupCallback(Callback):
                     )
             print("Project config")
             print(OmegaConf.to_yaml(self.config))
-            if MULTINODE_HACKS:
-                import time
 
-                time.sleep(5)
             OmegaConf.save(
                 self.config,
                 os.path.join(self.cfgdir, "{}-project.yaml".format(self.now)),
@@ -296,17 +291,6 @@ class SetupCallback(Callback):
                 OmegaConf.create({"lightning": self.lightning_config}),
                 os.path.join(self.cfgdir, "{}-lightning.yaml".format(self.now)),
             )
-
-        else:
-            # ModelCheckpoint callback created log directory --- remove it
-            if not MULTINODE_HACKS and not self.resume and os.path.exists(self.logdir):
-                dst, name = os.path.split(self.logdir)
-                dst = os.path.join(dst, "child_runs", name)
-                os.makedirs(os.path.split(dst)[0], exist_ok=True)
-                try:
-                    os.rename(self.logdir, dst)
-                except FileNotFoundError:
-                    pass
 
 
 class ImageLogger(Callback):
@@ -415,12 +399,11 @@ class ImageLogger(Callback):
             if is_train:
                 pl_module.eval()
 
-            gpu_autocast_kwargs = {
-                "enabled": self.enable_autocast,  # torch.is_autocast_enabled(),
-                "dtype": torch.get_autocast_dtype("cuda"),
-                "cache_enabled": torch.is_autocast_cache_enabled(),
-            }
-            with torch.no_grad(), torch.amp.autocast("cuda", **gpu_autocast_kwargs):
+            amp_context = (
+                pl_module.trainer.precision_plugin.forward_context()
+                if self.enable_autocast else nullcontext()
+            )
+            with torch.no_grad(), amp_context:
                 images = pl_module.log_images(
                     batch, split=split, **self.log_images_kwargs
                 )
@@ -475,11 +458,6 @@ class ImageLogger(Callback):
     ):
         if not self.disabled and pl_module.global_step > 0 and batch_idx == 0:
             self.log_img(pl_module, batch, batch_idx, split="val")
-        if hasattr(pl_module, "calibrate_grad_norm"):
-            if (
-                pl_module.calibrate_grad_norm and batch_idx % 25 == 0
-            ) and batch_idx > 0:
-                self.log_gradients(trainer, pl_module, batch_idx=batch_idx)
 
 
 class VideoLogger(Callback):
@@ -614,24 +592,6 @@ class VideoLogger(Callback):
             and pl_module.global_step > 0 and batch_idx == 0
         ):
             self.log_video(pl_module, batch, batch_idx, split="val")
-
-
-# @rank_zero_only
-# def init_wandb(save_dir, opt, config, group_name, name_str):
-#     print(f"setting WANDB_DIR to {save_dir}")
-#     os.makedirs(save_dir, exist_ok=True)
-
-#     os.environ["WANDB_DIR"] = save_dir
-#     if opt.debug:
-#         wandb.init(project=opt.projectname, mode="offline", group=group_name)
-#     else:
-#         wandb.init(
-#             project=opt.projectname,
-#             config=config,
-#             settings=wandb.Settings(code_dir="./sgm"),
-#             group=group_name,
-#             name=name_str,
-#         )
 
 
 if __name__ == "__main__":
@@ -778,7 +738,7 @@ if __name__ == "__main__":
         trainer_config = lightning_config.get("trainer", OmegaConf.create())
 
         # default to gpu
-        trainer_config["accelerator"] = "gpu"
+        trainer_config.setdefault("accelerator", "gpu")
         #
         standard_args = default_trainer_args()
         for k in standard_args:
@@ -787,13 +747,6 @@ if __name__ == "__main__":
 
         ckpt_resume_path = opt.resume_from_checkpoint
 
-        if not "devices" in trainer_config and trainer_config["accelerator"] != "gpu":
-            del trainer_config["accelerator"]
-            cpu = True
-        else:
-            gpuinfo = trainer_config["devices"]
-            print(f"Running on GPUs {gpuinfo}")
-            cpu = False
         trainer_opt = argparse.Namespace(**trainer_config)
         lightning_config.trainer = trainer_config
 
@@ -976,6 +929,12 @@ if __name__ == "__main__":
 
         trainer.logdir = logdir  ###
 
+        ngpu = (
+            trainer.num_devices
+            if trainer.strategy.root_device.type == "cuda"
+            else 1
+        )
+
         # data
         data = instantiate_from_config(config.data)
         # NOTE according to https://pytorch-lightning.readthedocs.io/en/latest/datamodules.html
@@ -1000,10 +959,6 @@ if __name__ == "__main__":
                 config.data.params.train.loader.batch_size,
                 config.model.base_learning_rate,
             )
-        if not cpu:
-            ngpu = len(lightning_config.trainer.devices.strip(",").split(","))
-        else:
-            ngpu = 1
         accumulate_grad_batches = model.accumulate_grad_batches
         print(f"accumulate_grad_batches = {accumulate_grad_batches}")
         if opt.scale_lr:
@@ -1053,23 +1008,6 @@ if __name__ == "__main__":
                 trainer.test(model, data, ckpt_path="last")
             else:
                 trainer.test(model, data, ckpt_path=ckpt_resume_path)
-    except RuntimeError as err:
-        if MULTINODE_HACKS:
-            import datetime
-            import os
-            import socket
-
-            import requests
-
-            device = os.environ.get("CUDA_VISIBLE_DEVICES", "?")
-            hostname = socket.gethostname()
-            ts = datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
-            resp = requests.get("http://169.254.169.254/latest/meta-data/instance-id")
-            print(
-                f"ERROR at {ts} on {hostname}/{resp.text} (CUDA_VISIBLE_DEVICES={device}): {type(err).__name__}: {err}",
-                flush=True,
-            )
-        raise err
     except Exception:
         if opt.debug and trainer.global_rank == 0:
             try:

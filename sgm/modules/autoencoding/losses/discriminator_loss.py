@@ -403,7 +403,7 @@ class GeneralLPIPSWithDiscriminator(nn.Module):
             if global_step >= self.discriminator_iter_start or not self.training:
                 d_loss = self.disc_factor * self.disc_loss(logits_real, logits_fake)
             else:
-                d_loss = torch.tensor(0.0, requires_grad=True)
+                d_loss = torch.tensor(0.0, requires_grad=True, device=inputs.device)
 
             log = {
                 f"{split}/loss/disc": d_loss.clone().mean(),
