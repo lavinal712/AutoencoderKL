@@ -96,7 +96,15 @@ class NLayerDiscriminator(nn.Module):
     --> see https://github.com/junyanz/pytorch-CycleGAN-and-pix2pix/blob/master/models/networks.py
     """
 
-    def __init__(self, input_nc=3, ndf=64, n_layers=3, use_actnorm=False):
+    def __init__(
+        self,
+        input_nc: int = 3,
+        ndf: int = 64,
+        n_layers: int = 3,
+        use_actnorm: bool = False,
+        norm_type: str = "batch",
+        use_spectral_norm: bool = False,
+    ):
         """Construct a PatchGAN discriminator
         Parameters:
             input_nc (int)  -- the number of channels in input images
@@ -105,16 +113,23 @@ class NLayerDiscriminator(nn.Module):
             norm_layer      -- normalization layer
         """
         super(NLayerDiscriminator, self).__init__()
-        if not use_actnorm:
-            norm_layer = nn.BatchNorm2d
-        else:
+        if use_actnorm:
             norm_layer = ActNorm
-        if (
-            type(norm_layer) == functools.partial
-        ):  # no need to use bias as BatchNorm2d has affine parameters
-            use_bias = norm_layer.func != nn.BatchNorm2d
+            use_bias = True
+        elif norm_type == "batch":
+            norm_layer = nn.BatchNorm2d
+            use_bias = False
+        elif norm_type == "instance":
+            norm_layer = functools.partial(nn.InstanceNorm2d, affine=True)
+            use_bias = False
+        elif norm_type == "group":
+            norm_layer = functools.partial(nn.GroupNorm, 32)
+            use_bias = False
+        elif norm_type == "none":
+            norm_layer = nn.Identity
+            use_bias = True
         else:
-            use_bias = norm_layer != nn.BatchNorm2d
+            raise ValueError(f"Unsupported norm type: {norm_type}")
 
         kw = 4
         padw = 1
@@ -162,10 +177,15 @@ class NLayerDiscriminator(nn.Module):
 
         self.apply(self._init_weights)
 
+        if use_spectral_norm:
+            for module in self.main:
+                if isinstance(module, nn.Conv2d):
+                    spectral_norm(module)
+
     def _init_weights(self, module):
         if isinstance(module, nn.Conv2d):
             nn.init.normal_(module.weight.data, 0.0, 0.02)
-        elif isinstance(module, nn.BatchNorm2d):
+        elif isinstance(module, (nn.BatchNorm2d, nn.InstanceNorm2d, nn.GroupNorm)):
             nn.init.normal_(module.weight.data, 1.0, 0.02)
             nn.init.constant_(module.bias.data, 0)
 
