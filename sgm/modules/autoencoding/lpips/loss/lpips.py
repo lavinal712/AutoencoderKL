@@ -1,9 +1,11 @@
 """Stripped version of https://github.com/richzhang/PerceptualSimilarity/tree/master/models"""
 
 from collections import namedtuple
+from pathlib import Path
 
 import torch
 import torch.nn as nn
+from filelock import FileLock
 from torchvision import models
 from torchvision.models import VGG16_Weights
 
@@ -101,7 +103,10 @@ class vgg16(torch.nn.Module):
     def __init__(self, requires_grad=False, pretrained=True):
         super(vgg16, self).__init__()
         weights = VGG16_Weights.IMAGENET1K_V1 if pretrained else None
-        vgg_pretrained_features = models.vgg16(weights=weights).features
+        cache_dir = Path(torch.hub.get_dir()) / "checkpoints"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        with FileLock(cache_dir / "vgg16.lock"):
+            vgg_pretrained_features = models.vgg16(weights=weights).features
         self.slice1 = torch.nn.Sequential()
         self.slice2 = torch.nn.Sequential()
         self.slice3 = torch.nn.Sequential()

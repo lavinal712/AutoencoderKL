@@ -204,6 +204,21 @@ class AutoencodingEngine(AbstractAutoencoder):
         # format (e.g., bchw instead if bhwc)
         return batch[self.input_key]
 
+    def setup(self, stage: str) -> None:
+        super().setup(stage)
+        if stage != "fit" or self.trainable_ae_params is None:
+            return
+
+        groups, _ = self.get_param_groups(
+            self.trainable_ae_params, self.ae_optimizer_args
+        )
+        trainable_params = {p for group in groups for p in group["params"]}
+        if not any(p.requires_grad for p in trainable_params):
+            raise ValueError("No trainable autoencoder parameters matched.")
+        for p in self.get_autoencoder_params():
+            if p not in trainable_params:
+                p.requires_grad_(False)
+
     def get_autoencoder_params(self) -> list:
         params = []
         if hasattr(self.loss, "get_trainable_autoencoder_parameters"):
