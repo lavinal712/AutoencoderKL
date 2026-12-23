@@ -1,3 +1,5 @@
+from functools import cached_property
+
 import pytorch_lightning as pl
 import torchvision
 from torch.utils.data import DataLoader, Dataset
@@ -21,27 +23,33 @@ class MNISTLoader(pl.LightningDataModule):
     def __init__(self, batch_size, num_workers=0, prefetch_factor=2, shuffle=True):
         super().__init__()
 
-        transform = transforms.Compose(
-            [transforms.ToTensor(), transforms.Lambda(lambda x: x * 2.0 - 1.0)]
+        self.transform = transforms.Compose(
+            [transforms.ToTensor(), transforms.Normalize((0.5,), (0.5,))]
         )
 
         self.batch_size = batch_size
         self.num_workers = num_workers
         self.prefetch_factor = prefetch_factor if num_workers > 0 else None
         self.shuffle = shuffle
-        self.train_dataset = MNISTDataDictWrapper(
+
+    def prepare_data(self):
+        torchvision.datasets.MNIST(root=".data/", train=False, download=True)
+
+    @cached_property
+    def train_dataset(self):
+        return MNISTDataDictWrapper(
             torchvision.datasets.MNIST(
-                root=".data/", train=True, download=True, transform=transform
-            )
-        )
-        self.test_dataset = MNISTDataDictWrapper(
-            torchvision.datasets.MNIST(
-                root=".data/", train=False, download=True, transform=transform
+                root=".data/", train=True, transform=self.transform
             )
         )
 
-    def prepare_data(self):
-        pass
+    @cached_property
+    def test_dataset(self):
+        return MNISTDataDictWrapper(
+            torchvision.datasets.MNIST(
+                root=".data/", train=False, transform=self.transform
+            )
+        )
 
     def train_dataloader(self):
         return DataLoader(
@@ -62,24 +70,4 @@ class MNISTLoader(pl.LightningDataModule):
         )
 
     def val_dataloader(self):
-        return DataLoader(
-            self.test_dataset,
-            batch_size=self.batch_size,
-            shuffle=False,
-            num_workers=self.num_workers,
-            prefetch_factor=self.prefetch_factor,
-        )
-
-
-if __name__ == "__main__":
-    dset = MNISTDataDictWrapper(
-        torchvision.datasets.MNIST(
-            root=".data/",
-            train=False,
-            download=True,
-            transform=transforms.Compose(
-                [transforms.ToTensor(), transforms.Lambda(lambda x: x * 2.0 - 1.0)]
-            ),
-        )
-    )
-    ex = dset[0]
+        return self.test_dataloader()

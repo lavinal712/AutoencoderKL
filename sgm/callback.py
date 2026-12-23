@@ -76,12 +76,18 @@ class SaveDiffusersCallback(Callback):
             return
         self.export(trainer, pl_module, f"epoch={trainer.current_epoch:06d}")
 
+    def on_train_batch_start(self, trainer, pl_module, batch, batch_idx):
+        self._step_before_batch = trainer.global_step
+
     def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx) -> None:
+        step = trainer.global_step
         if not self.every_n_train_steps:
             return
-        if trainer.global_step % self.every_n_train_steps:
+        if step == self._step_before_batch:
             return
-        self.export(trainer, pl_module, f"step={trainer.global_step:09d}")
+        if step % self.every_n_train_steps:
+            return
+        self.export(trainer, pl_module, f"step={step:09d}")
 
     def on_train_end(self, trainer, pl_module) -> None:
         if not self.export_on_train_end:

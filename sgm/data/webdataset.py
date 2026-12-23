@@ -13,7 +13,7 @@ class WebDatasetLoader(pl.LightningDataModule):
     def __init__(
         self,
         batch_size: int,
-        train: DictConfig,
+        train: Optional[DictConfig] = None,
         test: Optional[DictConfig] = None,
         validation: Optional[DictConfig] = None,
         num_workers: int = 4,
@@ -38,38 +38,29 @@ class WebDatasetLoader(pl.LightningDataModule):
         self.sample_shuffle = sample_shuffle
         self.epoch_size = epoch_size
 
-        if train is None:
-            raise ValueError("WebDatasetLoader requires a train configuration.")
-        self.train_dataset = self.build_dataset(
-            train,
-            split="train",
-            shard_shuffle=shard_shuffle,
-            sample_shuffle=sample_shuffle,
-            resampled=epoch_size is not None,
-        )
-        self.test_dataset = self.build_dataset(test, split="test")
-        self.val_dataset = self.build_dataset(validation, split="val")
+        self.configs = {"train": train, "val": validation, "test": test}
+        self.datasets = {}
 
-    @staticmethod
-    def build_dataset(
-        config: DictConfig,
-        split: str,
-        shard_shuffle: int = 0,
-        sample_shuffle: int = 0,
-        resampled: bool = False,
-    ):
+    def get_dataset(self, split: str):
+        if split in self.datasets:
+            return self.datasets[split]
+
+        config = self.configs[split]
+        if config is None:
+            raise ValueError(f"WebDatasetLoader requires a '{split}' configuration.")
+
         transform_config = config.get("transform_config") or {}
         transform = build_transform(**transform_config)
         input_key = config.get("input_key", "jpg")
         dataset = wds.WebDataset(
             config.shards,
-            resampled=resampled if split == "train" else False,
-            shardshuffle=shard_shuffle if split == "train" else False,
+            resampled=split == "train" and self.epoch_size is not None,
+            shardshuffle=self.shard_shuffle if split == "train" else False,
             nodesplitter=wds.split_by_node,
             workersplitter=wds.split_by_worker,
         )
-        if split == "train" and sample_shuffle > 0:
-            dataset = dataset.shuffle(sample_shuffle)
+        if split == "train" and self.sample_shuffle > 0:
+            dataset = dataset.shuffle(self.sample_shuffle)
 
         if input_key == "jpg":
             dataset = (
@@ -90,6 +81,7 @@ class WebDatasetLoader(pl.LightningDataModule):
         else:
             raise ValueError(f"Unsupported WebDataset input key: {input_key}")
 
+        self.datasets[split] = dataset
         return dataset
 
     def prepare_data(self):
@@ -97,7 +89,7 @@ class WebDatasetLoader(pl.LightningDataModule):
 
     def train_dataloader(self):
         loader = wds.WebLoader(
-            self.train_dataset,
+            self.get_dataset("train"),
             batch_size=self.batch_size,
             num_workers=self.num_workers,
             prefetch_factor=self.prefetch_factor,
@@ -122,8 +114,9 @@ class WebDatasetLoader(pl.LightningDataModule):
         return loader
 
     def test_dataloader(self):
+        split = "test" if self.configs["test"] is not None else "val"
         return wds.WebLoader(
-            self.test_dataset,
+            self.get_dataset(split),
             batch_size=self.batch_size,
             num_workers=self.num_workers,
             prefetch_factor=self.prefetch_factor,
@@ -133,8 +126,10 @@ class WebDatasetLoader(pl.LightningDataModule):
         )
 
     def val_dataloader(self):
+        if self.configs["val"] is None:
+            return []
         return wds.WebLoader(
-            self.val_dataset,
+            self.get_dataset("val"),
             batch_size=self.batch_size,
             num_workers=self.num_workers,
             prefetch_factor=self.prefetch_factor,

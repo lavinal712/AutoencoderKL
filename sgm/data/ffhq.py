@@ -1,5 +1,6 @@
 import json
 import os
+from functools import cached_property
 from typing import Optional
 
 import pytorch_lightning as pl
@@ -52,7 +53,7 @@ class FFHQLoader(pl.LightningDataModule):
     def __init__(
         self,
         batch_size: int,
-        train: DictConfig = None,
+        train: Optional[DictConfig] = None,
         validation: Optional[DictConfig] = None,
         num_workers: int = 0,
         prefetch_factor: int = 2,
@@ -71,31 +72,33 @@ class FFHQLoader(pl.LightningDataModule):
         self.pin_memory = pin_memory
         self.persistent_workers = persistent_workers and self.num_workers > 0
 
-        if train is None:
-            raise ValueError("FFHQLoader requires a train configuration.")
-        train_transform_config = train.get("transform_config") or dict()
-        self.train_dataset = FFHQDataset(
-            root_dir=train.root_dir,
-            split="train",
-            transform=build_transform(**train_transform_config),
-        )
-        if validation is not None:
-            val_transform_config = validation.get("transform_config") or dict()
-            self.test_dataset = FFHQDataset(
-                root_dir=validation.root_dir,
-                split="val",
-                transform=build_transform(**val_transform_config),
-            )
-        else:
-            print("Warning: No Validation Dataset defined, using that one from training")
-            self.test_dataset = FFHQDataset(
-                root_dir=train.root_dir,
-                split="train",
-                transform=build_transform(),
-            )
+        self.train_config = train
+        self.validation_config = validation
 
     def prepare_data(self):
         pass
+
+    @cached_property
+    def train_dataset(self):
+        config = self.train_config
+        if config is None:
+            raise ValueError("FFHQ training requires a train configuration.")
+        return FFHQDataset(
+            root_dir=config.root_dir,
+            split="train",
+            transform=build_transform(**(config.get("transform_config") or {})),
+        )
+
+    @cached_property
+    def test_dataset(self):
+        config = self.validation_config
+        if config is None:
+            raise ValueError("FFHQ testing requires a validation configuration.")
+        return FFHQDataset(
+            root_dir=config.root_dir,
+            split="val",
+            transform=build_transform(**(config.get("transform_config") or {})),
+        )
 
     def train_dataloader(self):
         return DataLoader(
@@ -122,13 +125,6 @@ class FFHQLoader(pl.LightningDataModule):
         )
 
     def val_dataloader(self):
-        return DataLoader(
-            self.test_dataset,
-            batch_size=self.batch_size,
-            shuffle=False,
-            num_workers=self.num_workers,
-            prefetch_factor=self.prefetch_factor,
-            drop_last=False,
-            pin_memory=self.pin_memory,
-            persistent_workers=self.persistent_workers,
-        )
+        if self.validation_config is None:
+            return []
+        return self.test_dataloader()

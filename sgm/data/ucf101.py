@@ -1,6 +1,7 @@
 import os
 from typing import Optional
 
+import joblib
 import pytorch_lightning as pl
 from omegaconf import DictConfig
 from torch.utils.data import DataLoader
@@ -26,7 +27,6 @@ class UCF101Dataset(UCF101):
             step_between_clips=step_between_clips,
             train=(split == "train"),
             transform=transform,
-            num_workers=16,
             output_format="TCHW",
             **kwargs,
         )
@@ -43,7 +43,7 @@ class UCF101Loader(pl.LightningDataModule):
     def __init__(
         self,
         batch_size: int,
-        train: DictConfig = None,
+        train: Optional[DictConfig] = None,
         test: Optional[DictConfig] = None,
         num_workers: int = 0,
         prefetch_factor: int = 2,
@@ -62,28 +62,46 @@ class UCF101Loader(pl.LightningDataModule):
         self.pin_memory = pin_memory
         self.persistent_workers = persistent_workers and self.num_workers > 0
 
-        if train is None:
-            raise ValueError("UCF101Loader requires a train configuration.")
-        self.train_dataset = self.build_dataset(train, split="train")
-        self.test_dataset = self.build_dataset(test, split="test")
+        self.configs = {"train": train, "test": test}
+        self.datasets = {}
 
-    @staticmethod
-    def build_dataset(config: DictConfig, split: str):
+    def get_dataset(self, split: str) -> UCF101Dataset:
+        if split in self.datasets:
+            return self.datasets[split]
+
+        config = self.configs[split]
+        if config is None:
+            raise ValueError(f"UCF101Loader requires a '{split}' configuration.")
+
+        devices = self.trainer.num_devices if self.trainer is not None else 1
+        local_size = int(os.environ.get("LOCAL_WORLD_SIZE", devices))
+        workers = min(self.num_workers, max(0, joblib.cpu_count() // local_size - 1))
+
+        metadata = None
+        root = os.path.abspath(config.root_dir)
+        for key, dataset in self.datasets.items():
+            if os.path.abspath(self.configs[key].root_dir) == root:
+                metadata = dataset.metadata
+                break
+
         transform_config = config.get("transform_config") or {}
-        return UCF101Dataset(
+        self.datasets[split] = UCF101Dataset(
             root_dir=config.root_dir,
             frames_per_clip=config.get("frames_per_clip", 17),
             step_between_clips=config.get("step_between_clips", 17),
             split=split,
             transform=build_transform(**transform_config),
+            num_workers=workers,
+            _precomputed_metadata=metadata,
         )
+        return self.datasets[split]
 
     def prepare_data(self):
         pass
 
     def train_dataloader(self):
         return DataLoader(
-            self.train_dataset,
+            self.get_dataset("train"),
             batch_size=self.batch_size,
             shuffle=self.shuffle,
             num_workers=self.num_workers,
@@ -95,7 +113,7 @@ class UCF101Loader(pl.LightningDataModule):
 
     def test_dataloader(self):
         return DataLoader(
-            self.test_dataset,
+            self.get_dataset("test"),
             batch_size=self.batch_size,
             shuffle=False,
             num_workers=self.num_workers,
@@ -106,13 +124,6 @@ class UCF101Loader(pl.LightningDataModule):
         )
 
     def val_dataloader(self):
-        return DataLoader(
-            self.test_dataset,
-            batch_size=self.batch_size,
-            shuffle=False,
-            num_workers=self.num_workers,
-            prefetch_factor=self.prefetch_factor,
-            drop_last=False,
-            pin_memory=self.pin_memory,
-            persistent_workers=self.persistent_workers,
-        )
+        if self.configs["test"] is None:
+            return []
+        return self.test_dataloader()

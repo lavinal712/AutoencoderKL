@@ -46,10 +46,9 @@ class LitEma(nn.Module):
             for key in m_param:
                 if key in self.m_name2s_name:
                     sname = self.m_name2s_name[key]
-                    shadow_params[sname] = shadow_params[sname].type_as(m_param[key])
-                    shadow_params[sname].sub_(
-                        one_minus_decay * (shadow_params[sname] - m_param[key])
-                    )
+                    shadow = shadow_params[sname]
+                    param = m_param[key].to(shadow)
+                    shadow.sub_(one_minus_decay.to(shadow) * (shadow - param))
 
     def copy_to(self, model):
         m_param = dict(model.named_parameters())
