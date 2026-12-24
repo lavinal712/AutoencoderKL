@@ -18,6 +18,7 @@ from transformers import Dinov2WithRegistersModel, SiglipVisionModel, ViTMAEMode
 
 from .autoencoder import AutoencodingEngine
 from ..modules.ema import LitEma
+from ..util import default
 
 
 class DiffusersAutoencoderKLWrapper(AutoencodingEngine):
@@ -29,6 +30,8 @@ class DiffusersAutoencoderKLWrapper(AutoencodingEngine):
         regularizer_config: Optional[Dict] = None,
         **kwargs,
     ):
+        ckpt_path = kwargs.pop("ckpt_path", None)
+        ckpt_engine = kwargs.pop("ckpt_engine", None)
         if "lossconfig" in kwargs:
             kwargs["loss_config"] = kwargs.pop("lossconfig")
 
@@ -63,6 +66,8 @@ class DiffusersAutoencoderKLWrapper(AutoencodingEngine):
 
         if self.use_ema:
             self.model_ema = LitEma(self, decay=self.ema_decay)
+
+        self.apply_ckpt(default(ckpt_path, ckpt_engine))
 
     def encode(
         self,
@@ -115,6 +120,8 @@ class DiffusersAutoencoderDCWrapper(AutoencodingEngine):
         model_config_name_or_path: Optional[str] = None,
         **kwargs,
     ):
+        ckpt_path = kwargs.pop("ckpt_path", None)
+        ckpt_engine = kwargs.pop("ckpt_engine", None)
         if "lossconfig" in kwargs:
             kwargs["loss_config"] = kwargs.pop("lossconfig")
 
@@ -146,6 +153,8 @@ class DiffusersAutoencoderDCWrapper(AutoencodingEngine):
         if self.use_ema:
             self.model_ema = LitEma(self, decay=self.ema_decay)
 
+        self.apply_ckpt(default(ckpt_path, ckpt_engine))
+
     def get_last_layer(self):
         layer = self.decoder.conv_out
         if hasattr(layer, "conv"):
@@ -174,6 +183,8 @@ class DiffusersAutoencoderKLWanWrapper(AutoencodingEngine):
         regularizer_config: Optional[Dict] = None,
         **kwargs,
     ):
+        ckpt_path = kwargs.pop("ckpt_path", None)
+        ckpt_engine = kwargs.pop("ckpt_engine", None)
         if "lossconfig" in kwargs:
             kwargs["loss_config"] = kwargs.pop("lossconfig")
 
@@ -218,6 +229,8 @@ class DiffusersAutoencoderKLWanWrapper(AutoencodingEngine):
 
         if self.use_ema:
             self.model_ema = LitEma(self, decay=self.ema_decay)
+
+        self.apply_ckpt(default(ckpt_path, ckpt_engine))
 
     def clear_cache(self):
         # Use cached conv counts for decoder and encoder to avoid re-iterating modules each call
@@ -326,6 +339,8 @@ class DiffusersAutoencoderRAEWrapper(AutoencodingEngine):
         noise_tau: Optional[float] = None,
         **kwargs,
     ):
+        ckpt_path = kwargs.pop("ckpt_path", None)
+        ckpt_engine = kwargs.pop("ckpt_engine", None)
         if "lossconfig" in kwargs:
             kwargs["loss_config"] = kwargs.pop("lossconfig")
 
@@ -377,6 +392,8 @@ class DiffusersAutoencoderRAEWrapper(AutoencodingEngine):
 
         if self.use_ema:
             self.model_ema = LitEma(self, decay=self.ema_decay)
+
+        self.apply_ckpt(default(ckpt_path, ckpt_engine))
 
     def _load_encoder(self, encoder_path: str, encoder_type: str):
         if encoder_type == "dinov2":
@@ -553,6 +570,8 @@ class DiffusersAutoencoderKLQwenImageWrapper(AutoencodingEngine):
         regularizer_config: Optional[Dict] = None,
         **kwargs,
     ):
+        ckpt_path = kwargs.pop("ckpt_path", None)
+        ckpt_engine = kwargs.pop("ckpt_engine", None)
         if "lossconfig" in kwargs:
             kwargs["loss_config"] = kwargs.pop("lossconfig")
 
@@ -599,6 +618,8 @@ class DiffusersAutoencoderKLQwenImageWrapper(AutoencodingEngine):
 
         if self.use_ema:
             self.model_ema = LitEma(self, decay=self.ema_decay)
+
+        self.apply_ckpt(default(ckpt_path, ckpt_engine))
 
     def clear_cache(self):
         # Use cached conv counts for decoder and encoder to avoid re-iterating modules each call
@@ -719,6 +740,8 @@ class DiffusersAutoencoderKLFlux2Wrapper(AutoencodingEngine):
         regularizer_config: Optional[Dict] = None,
         **kwargs,
     ):
+        ckpt_path = kwargs.pop("ckpt_path", None)
+        ckpt_engine = kwargs.pop("ckpt_engine", None)
         if "lossconfig" in kwargs:
             kwargs["loss_config"] = kwargs.pop("lossconfig")
 
@@ -756,6 +779,8 @@ class DiffusersAutoencoderKLFlux2Wrapper(AutoencodingEngine):
 
         if self.use_ema:
             self.model_ema = LitEma(self, decay=self.ema_decay)
+
+        self.apply_ckpt(default(ckpt_path, ckpt_engine))
 
     def encode(
         self,
@@ -815,6 +840,8 @@ class DiffusersAutoencoderKLCogVideoXWrapper(AutoencodingEngine):
         regularizer_config: Optional[Dict] = None,
         **kwargs,
     ):
+        ckpt_path = kwargs.pop("ckpt_path", None)
+        ckpt_engine = kwargs.pop("ckpt_engine", None)
         if "lossconfig" in kwargs:
             kwargs["loss_config"] = kwargs.pop("lossconfig")
 
@@ -854,6 +881,8 @@ class DiffusersAutoencoderKLCogVideoXWrapper(AutoencodingEngine):
 
         if self.use_ema:
             self.model_ema = LitEma(self, decay=self.ema_decay)
+
+        self.apply_ckpt(default(ckpt_path, ckpt_engine))
 
     def _encode(self, x: torch.Tensor) -> torch.Tensor:
         batch_size, num_channels, num_frames, height, width = x.shape
@@ -946,6 +975,8 @@ class DiffusersAutoencoderKLMiniMaxH3Wrapper(AutoencodingEngine):
         regularizer_config: Optional[Dict] = None,
         **kwargs,
     ):
+        ckpt_path = kwargs.pop("ckpt_path", None)
+        ckpt_engine = kwargs.pop("ckpt_engine", None)
         if "lossconfig" in kwargs:
             kwargs["loss_config"] = kwargs.pop("lossconfig")
 
@@ -998,6 +1029,8 @@ class DiffusersAutoencoderKLMiniMaxH3Wrapper(AutoencodingEngine):
 
         if self.use_ema:
             self.model_ema = LitEma(self, decay=self.ema_decay)
+
+        self.apply_ckpt(default(ckpt_path, ckpt_engine))
 
     def _encode(self, x: torch.Tensor) -> torch.Tensor:
         clip_length = self.config["clip_length"]
@@ -1124,6 +1157,8 @@ class DiffusersAutoencoderKLHunyuanImageWrapper(AutoencodingEngine):
         regularizer_config: Optional[Dict] = None,
         **kwargs,
     ):
+        ckpt_path = kwargs.pop("ckpt_path", None)
+        ckpt_engine = kwargs.pop("ckpt_engine", None)
         if "lossconfig" in kwargs:
             kwargs["loss_config"] = kwargs.pop("lossconfig")
 
@@ -1158,6 +1193,8 @@ class DiffusersAutoencoderKLHunyuanImageWrapper(AutoencodingEngine):
 
         if self.use_ema:
             self.model_ema = LitEma(self, decay=self.ema_decay)
+
+        self.apply_ckpt(default(ckpt_path, ckpt_engine))
 
     def encode(
         self,

@@ -201,33 +201,6 @@ def get_parser(**parser_kwargs):
     return parser
 
 
-def get_checkpoint_name(logdir):
-    ckpt = os.path.join(logdir, "checkpoints", "last**.ckpt")
-    ckpt = natsorted(glob.glob(ckpt))
-    print('available "last" checkpoints:')
-    print(ckpt)
-    if len(ckpt) > 1:
-        print("got most recent checkpoint")
-        ckpt = sorted(ckpt, key=lambda x: os.path.getmtime(x))[-1]
-        print(f"Most recent ckpt is {ckpt}")
-        with open(os.path.join(logdir, "most_recent_ckpt.txt"), "w") as f:
-            f.write(ckpt + "\n")
-        try:
-            version = int(ckpt.split("/")[-1].split("-v")[-1].split(".")[0])
-        except Exception as e:
-            print("version confusion but not bad")
-            print(e)
-            version = 1
-        # version = last_version + 1
-    else:
-        # in this case, we only have one "last.ckpt"
-        ckpt = ckpt[0]
-        version = 1
-    melk_ckpt_name = f"last-v{version}.ckpt"
-    print(f"Current melk ckpt name: {melk_ckpt_name}")
-    return ckpt, melk_ckpt_name
-
-
 class SetupCallback(Callback):
     def __init__(
         self,
@@ -239,7 +212,6 @@ class SetupCallback(Callback):
         config,
         lightning_config,
         debug,
-        ckpt_name=None,
     ):
         super().__init__()
         self.resume = resume
@@ -250,19 +222,17 @@ class SetupCallback(Callback):
         self.config = config
         self.lightning_config = lightning_config
         self.debug = debug
-        self.ckpt_name = ckpt_name
 
     def on_exception(self, trainer: pl.Trainer, pl_module, exception):
-        if not self.debug and trainer.global_rank == 0:
-            print("Summoning checkpoint.")
-            if self.ckpt_name is None:
-                ckpt_path = os.path.join(self.ckptdir, "last.ckpt")
-            else:
-                ckpt_path = os.path.join(self.ckptdir, self.ckpt_name)
-            trainer.save_checkpoint(ckpt_path)
+        if self.debug or trainer.world_size != 1 or not trainer.training:
+            return
+        try:
+            trainer.save_checkpoint(os.path.join(self.ckptdir, "exception.ckpt"))
+        except Exception as exc:
+            print(f"Failed to save exception checkpoint: {exc}", file=sys.stderr)
 
     def on_fit_start(self, trainer, pl_module):
-        if trainer.global_rank == 0:
+        if trainer.is_global_zero:
             # Create logdirs and save configs
             os.makedirs(self.logdir, exist_ok=True)
             os.makedirs(self.ckptdir, exist_ok=True)
@@ -653,22 +623,23 @@ if __name__ == "__main__":
             "If you want to resume training in a new log folder, "
             "use -n/--name in combination with --resume_from_checkpoint"
         )
-    melk_ckpt_name = None
     name = None
     if opt.resume:
-        if not os.path.exists(opt.resume):
-            raise ValueError("Cannot find {}".format(opt.resume))
         if os.path.isfile(opt.resume):
-            paths = opt.resume.split("/")
-            # idx = len(paths)-paths[::-1].index("logs")+1
-            # logdir = "/".join(paths[:idx])
-            logdir = "/".join(paths[:-2])
             ckpt = opt.resume
-            _, melk_ckpt_name = get_checkpoint_name(logdir)
+            folder = os.path.dirname(ckpt)
+            if os.path.basename(folder) == "trainstep_checkpoints":
+                folder = os.path.dirname(folder)
+            logdir = os.path.dirname(folder)
+        elif os.path.isdir(opt.resume):
+            logdir = os.path.normpath(opt.resume)
+            pattern = os.path.join(logdir, "checkpoints", "last*.ckpt")
+            files = natsorted(p for p in glob.glob(pattern) if os.path.isfile(p))
+            if not files:
+                raise FileNotFoundError(f"No checkpoint matching {pattern}")
+            ckpt = sorted(files, key=os.path.getmtime)[-1]
         else:
-            assert os.path.isdir(opt.resume), opt.resume
-            logdir = opt.resume.rstrip("/")
-            ckpt, melk_ckpt_name = get_checkpoint_name(logdir)
+            raise FileNotFoundError(opt.resume)
 
         print("#" * 100)
         print(f'Resuming from checkpoint "{ckpt}"')
@@ -870,7 +841,6 @@ if __name__ == "__main__":
                     "config": config,
                     "lightning_config": lightning_config,
                     "debug": opt.debug,
-                    "ckpt_name": melk_ckpt_name,
                 },
             },
             "learning_rate_logger": {
@@ -973,36 +943,9 @@ if __name__ == "__main__":
             print("++++ NOT USING LR SCALING ++++")
             print(f"Setting learning rate to {model.learning_rate:.2e}")
 
-        # allow checkpointing via USR1
-        def melk(*args, **kwargs):
-            # run all checkpoint hooks
-            if trainer.global_rank == 0:
-                print("Summoning checkpoint.")
-                if melk_ckpt_name is None:
-                    ckpt_path = os.path.join(ckptdir, "last.ckpt")
-                else:
-                    ckpt_path = os.path.join(ckptdir, melk_ckpt_name)
-                trainer.save_checkpoint(ckpt_path)
-
-        def divein(*args, **kwargs):
-            if trainer.global_rank == 0:
-                import pudb
-
-                pudb.set_trace()
-
-        import signal
-
-        signal.signal(signal.SIGUSR1, melk)
-        signal.signal(signal.SIGUSR2, divein)
-
         # run
         if opt.train:
-            try:
-                trainer.fit(model, data, ckpt_path=ckpt_resume_path)
-            except Exception:
-                if not opt.debug:
-                    melk()
-                raise
+            trainer.fit(model, data, ckpt_path=ckpt_resume_path)
         if not opt.no_test and not trainer.interrupted:
             if opt.train:
                 trainer.test(model, data, ckpt_path="last")

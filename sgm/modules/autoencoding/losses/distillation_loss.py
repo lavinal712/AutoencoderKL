@@ -121,6 +121,8 @@ class DistillationLossWithDiscriminator(GeneralLPIPSWithDiscriminator):
         weights: Union[None, float, torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, dict]:
         assert autoencoder is not None
+        if optimizer_idx == 1 and self.discriminator is None:
+            return inputs.new_zeros(()), {}
 
         with torch.no_grad():
             teacher_posterior = self.teacher.encode(inputs).latent_dist

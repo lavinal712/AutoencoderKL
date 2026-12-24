@@ -7,6 +7,7 @@ dependencies = [
     "av==18.1.1; python_version >= '3.11'",
     "diffusers==0.40.0",
     "einops==0.8.2",
+    "filelock",
     "fsspec==2025.2.0",
     "huggingface-hub>=1.23.0,<2",
     "imageio==2.37.4",

@@ -125,11 +125,13 @@ class GeneralLPIPSWithDiscriminator(nn.Module):
             },
         )
 
-        self.discriminator = instantiate_from_config(discriminator_config)
+        self.discriminator = (
+            instantiate_from_config(discriminator_config) if disc_weight != 0 else None
+        )
         self.discriminator_iter_start = disc_start
         self.disc_ramp = disc_ramp
         self.disc_loss = hinge_d_loss if disc_loss == "hinge" else vanilla_d_loss
-        self.disc_factor = disc_factor
+        self.disc_factor = disc_factor if self.discriminator is not None else 0.0
         self.discriminator_weight = disc_weight
         self.regularization_weights = default(regularization_weights, {})
         self.gen_loss = hinge_g_loss if gen_loss == "hinge" else non_saturating_g_loss
@@ -160,7 +162,8 @@ class GeneralLPIPSWithDiscriminator(nn.Module):
                         self.forward_keys.append(key)
 
     def get_trainable_parameters(self) -> Iterator[nn.Parameter]:
-        return self.discriminator.parameters()
+        if self.discriminator is not None:
+            yield from self.discriminator.parameters()
 
     def get_trainable_autoencoder_parameters(self) -> Iterator[nn.Parameter]:
         if self.learn_logvar:
@@ -178,6 +181,8 @@ class GeneralLPIPSWithDiscriminator(nn.Module):
     def log_images(
         self, inputs: torch.Tensor, reconstructions: torch.Tensor
     ) -> Dict[str, torch.Tensor]:
+        if self.discriminator is None:
+            return {}
         # calc logits of real/fake
         logits_real = self.discriminator(inputs.contiguous().detach())
         if len(logits_real.shape) < 4:
@@ -301,6 +306,9 @@ class GeneralLPIPSWithDiscriminator(nn.Module):
         weights: Union[None, float, torch.Tensor] = None,
         **kwargs,
     ) -> Tuple[torch.Tensor, dict]:
+        if optimizer_idx == 1 and self.discriminator is None:
+            return inputs.new_zeros(()), {}
+
         if self.scale_input_to_tgt_size:
             assert self.dims == 2
             inputs = F.interpolate(
@@ -331,7 +339,9 @@ class GeneralLPIPSWithDiscriminator(nn.Module):
             nll_loss, weighted_nll_loss = self.get_nll_loss(rec_loss, weights, self.use_mean)
 
             # generator update
-            if global_step >= self.discriminator_iter_start or not self.training:
+            if self.discriminator is not None and (
+                global_step >= self.discriminator_iter_start or not self.training
+            ):
                 logits_fake = self.discriminator(reconstructions.contiguous())
                 g_loss = self.gen_loss(logits_fake)
                 if self.training:
