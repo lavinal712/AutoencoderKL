@@ -4,6 +4,7 @@ model:
   params:
     input_key: jpg
     monitor: "val/loss/rec"
+    accumulate_grad_batches: 1
     disc_start_iter: 50001
     pretrained_model_name_or_path: nyu-visionx/RAE-dinov2-wReg-base-ViTXL-n08
     freeze_encoder: true
@@ -91,6 +92,5 @@ lightning:
     devices: 0, 1, 2, 3
     limit_val_batches: 50
     benchmark: True
-    accumulate_grad_batches: 1
     check_val_every_n_epoch: 1
     max_epochs: 100

@@ -371,7 +371,9 @@ class AutoencodingEngine(AbstractAutoencoder):
             self.val_ema_metrics = self.build_metrics("val_ema/metrics/")
 
     def validation_step(self, batch: dict, batch_idx: int) -> Dict:
-        log_dict = self._validation_step(batch, batch_idx)
+        devices = [self.device.index] if self.device.type == "cuda" else []
+        with torch.random.fork_rng(devices=devices, enabled=self.use_ema):
+            log_dict = self._validation_step(batch, batch_idx)
         if self.use_ema:
             with self.ema_scope():
                 log_dict_ema = self._validation_step(batch, batch_idx, postfix="_ema")

@@ -4,6 +4,7 @@ model:
   params:
     input_key: mp4
     monitor: "val/loss/rec"
+    accumulate_grad_batches: 1
     disc_start_iter: 50001
     pretrained_model_name_or_path: Wan-AI/Wan2.1-T2V-1.3B-Diffusers
     subfolder: vae
@@ -110,6 +111,5 @@ lightning:
     devices: 0, 1, 2, 3
     limit_val_batches: 50
     benchmark: True
-    accumulate_grad_batches: 1
     check_val_every_n_epoch: 1
     max_epochs: 100
