@@ -1,13 +1,23 @@
 # CPU test dependencies. Keep versions aligned with requirements.txt.
 pytest>=8,<10
+accelerate==1.12.0
+av==17.0.1; python_version == "3.10"
+av==18.1.1; python_version >= "3.11"
+diffusers==0.40.0
 einops==0.8.2
 fsspec==2025.2.0
+huggingface-hub==1.33.0
+joblib
+kornia
+matplotlib==3.8.4
 numpy==1.26.4
 omegaconf
 pillow
 pytorch_lightning==2.6.1
 safetensors==0.8.0
+timm==0.9.10
 torch==2.10.0
 torch-fidelity
 torchmetrics==1.8.2
 torchvision==0.25.0
+transformers==5.5.0

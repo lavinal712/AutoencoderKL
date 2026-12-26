@@ -2,27 +2,10 @@ import math
 
 import pytest
 import torch
-from pytorch_lightning import Trainer
-from pytorch_lightning.loggers import CSVLogger
 from torch.utils.data import DataLoader
 
 # These in-memory batches intentionally use a single process.
 pytestmark = pytest.mark.filterwarnings("ignore:The .*dataloader.* does not have many workers")
-
-
-@pytest.fixture
-def trainer(tmp_path):
-    return Trainer(
-        accelerator="cpu",
-        devices=1,
-        max_epochs=1,
-        logger=CSVLogger(tmp_path),
-        log_every_n_steps=1,
-        num_sanity_val_steps=0,
-        enable_checkpointing=False,
-        enable_model_summary=False,
-        enable_progress_bar=False,
-    )
 
 
 def test_validation_pairs_ema_samples(tiny_vae, trainer):
