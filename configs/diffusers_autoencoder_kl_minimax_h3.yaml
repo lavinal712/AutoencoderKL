@@ -23,6 +23,28 @@ model:
         regularization_weights:
           kl_loss: 1.0e-6
 
+    metrics_config:
+      psnr:
+        target: torchmetrics.image.PeakSignalNoiseRatio
+        params:
+          data_range: 1.0
+          dim: [1, 2, 3]
+          reduction: elementwise_mean
+
+      ssim:
+        target: torchmetrics.image.StructuralSimilarityIndexMeasure
+        params:
+          data_range: 1.0
+          gaussian_kernel: true
+          sigma: 1.5
+          kernel_size: 11
+          reduction: elementwise_mean
+
+      rfvd:
+        target: sgm.modules.autoencoding.metrics.fvd.FrechetVideoDistance
+        params:
+          normalize: true
+
 data:
   target: sgm.data.ucf101.UCF101Loader
   params:
@@ -41,11 +63,11 @@ data:
         image_transforms:
           - target: torchvision.transforms.v2.Resize
             params:
-              size: 128
+              size: 256
               antialias: true
           - target: torchvision.transforms.v2.RandomCrop
             params:
-              size: 128
+              size: 256
           - target: torchvision.transforms.v2.RandomHorizontalFlip
             params:
               p: 0.5
@@ -55,7 +77,7 @@ data:
       frames_per_clip: 22
       step_between_clips: 22
       transform_config:
-        size: 128
+        size: 256
 
 lightning:
   strategy:

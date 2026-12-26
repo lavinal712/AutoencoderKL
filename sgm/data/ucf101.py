@@ -1,8 +1,11 @@
 import os
+from itertools import islice
 from typing import Optional
 
+import av
 import joblib
 import pytorch_lightning as pl
+import torch
 from omegaconf import DictConfig
 from torch.utils.data import DataLoader
 from torchvision.datasets import UCF101
@@ -20,6 +23,8 @@ class UCF101Dataset(UCF101):
         step_between_clips=17,
         **kwargs,
     ):
+        self.sampling = "all" if split == "train" else "center"
+
         super().__init__(
             root=os.path.join(root_dir, "UCF-101"),
             annotation_path=os.path.join(root_dir, "ucfTrainTestlist"),
@@ -32,10 +37,30 @@ class UCF101Dataset(UCF101):
         )
 
     def __len__(self):
-        return super().__len__()
+        if self.sampling == "all":
+            return super().__len__()
+        return self.video_clips.num_videos()
 
     def __getitem__(self, idx):
-        video, audio, label = super().__getitem__(idx)
+        length = self.video_clips.num_frames
+        if self.sampling == "all":
+            video_idx, clip_idx = self.video_clips.get_clip_location(idx)
+            start = clip_idx * self.video_clips.step
+        else:
+            video_idx = idx
+            start = max(0, (len(self.video_clips.video_pts[idx]) - length) // 2)
+
+        path, label = self.samples[self.indices[video_idx]]
+        with av.open(path) as container:
+            clip = islice(container.decode(video=0), start, start + length)
+            frames = [torch.from_numpy(f.to_ndarray(format="rgb24")) for f in clip]
+        if len(frames) != length:
+            raise ValueError(f"Expected {length} frames in {path}, got {len(frames)}")
+
+        video = torch.stack(frames).permute(0, 3, 1, 2)
+        if self.transform is not None:
+            video = self.transform(video)
+
         return {"mp4": video.permute(1, 0, 2, 3).contiguous(), "cls": label}
 
 

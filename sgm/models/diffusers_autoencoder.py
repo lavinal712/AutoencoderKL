@@ -13,6 +13,7 @@ from diffusers import AutoencoderKLMiniMaxH3 as DiffusersAutoencoderKLMiniMaxH3
 from diffusers import AutoencoderKLQwenImage as DiffusersAutoencoderKLQwenImage
 from diffusers import AutoencoderKLWan as DiffusersAutoencoderKLWan
 from diffusers import AutoencoderRAE as DiffusersAutoencoderRAE
+from diffusers.models.autoencoders.autoencoder_kl_wan import patchify, unpatchify
 from omegaconf import OmegaConf
 from transformers import Dinov2WithRegistersModel, SiglipVisionModel, ViTMAEModel
 
@@ -244,6 +245,8 @@ class DiffusersAutoencoderKLWanWrapper(AutoencodingEngine):
 
     def _encode(self, x: torch.Tensor) -> torch.Tensor:
         self.clear_cache()
+        if self.config.get("patch_size") is not None:
+            x = patchify(x, patch_size=self.config["patch_size"])
         t = x.shape[2]
         iter_ = 1 + (t - 1) // 4
         for i in range(iter_):
@@ -291,6 +294,7 @@ class DiffusersAutoencoderKLWanWrapper(AutoencodingEngine):
                     x[:, :, i : i + 1],
                     feat_cache=self._feat_map,
                     feat_idx=self._conv_idx,
+                    first_chunk=True,
                 )
             else:
                 out_ = self.decoder(
@@ -299,6 +303,8 @@ class DiffusersAutoencoderKLWanWrapper(AutoencodingEngine):
                     feat_idx=self._conv_idx,
                 )
                 out = torch.cat([out, out_], dim=2)
+        if self.config.get("patch_size") is not None:
+            out = unpatchify(out, patch_size=self.config["patch_size"])
         out = torch.clamp(out, min=-1.0, max=1.0)
         self.clear_cache()
         return out

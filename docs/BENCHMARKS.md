@@ -24,6 +24,7 @@ We evaluated one center clip from each of the 3,783 videos in UCF101 test split 
 
 | Autoencoder | Compression | Frames | rFVD ↓ | PSNR ↑ | SSIM ↑ | LPIPS ↓ |
 |:---|:---:|:---:|:---:|:---:|:---:|:---:|
-| Wan 2.1 VAE | 4 × 8 × 8 | 17 | 3.507 | 35.882 | 0.9576 | 0.0447 |
-| CogVideoX VAE | 4 × 8 × 8 | 17 | 6.674 | 36.165 | 0.9573 | 0.0543 |
-| MiniMax-H3 VAE | 4 × 16 × 16 | 22 | 14.473 | 32.884 | 0.9301 | 0.0902 |
+| Wan 2.1 VAE | 4 × 8 × 8 | 17 | 3.509 | 35.882 | 0.9576 | 0.0447 |
+| Wan 2.2 VAE | 4 × 16 × 16 | 17 | 5.922 | 36.208 | 0.9604 | 0.0437 |
+| CogVideoX VAE | 4 × 8 × 8 | 17 | 6.653 | 36.164 | 0.9573 | 0.0543 |
+| MiniMax-H3 VAE | 4 × 16 × 16 | 22 | 14.576 | 32.885 | 0.9301 | 0.0902 |

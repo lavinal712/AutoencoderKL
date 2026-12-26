@@ -19,6 +19,6 @@
 
 | Model | Configuration |
 | --- | --- |
-| Wan 2.1 VAE | [diffusers_autoencoder_kl_wan.yaml](../configs/diffusers_autoencoder_kl_wan.yaml) |
+| Wan 2.1 / Wan 2.2 VAE | [diffusers_autoencoder_kl_wan.yaml](../configs/diffusers_autoencoder_kl_wan.yaml) |
 | CogVideoX VAE | [diffusers_autoencoder_kl_cogvideox.yaml](../configs/diffusers_autoencoder_kl_cogvideox.yaml) |
 | MiniMax-H3 VAE | [diffusers_autoencoder_kl_minimax_h3.yaml](../configs/diffusers_autoencoder_kl_minimax_h3.yaml) |
