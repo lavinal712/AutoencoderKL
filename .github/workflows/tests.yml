@@ -1,0 +1,28 @@
+name: CPU tests
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: tests/requirements.txt
+      - name: Install CPU test dependencies
+        run: |
+          python -m pip install --no-deps --index-url https://download.pytorch.org/whl/cpu -c tests/requirements.txt torch torchvision
+          python -m pip install -r tests/requirements.txt
+          python -m pip check
+      - name: Run tests
+        run: python -m pytest -q
