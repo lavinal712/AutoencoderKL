@@ -67,6 +67,25 @@ CASES = [
         id="wan2.2",
     ),
     (
+        "kl_hunyuanvideo15", diffusers.AutoencoderKLHunyuanVideo15,
+        dict(
+            block_out_channels=(32, 32, 32, 32, 32),
+            layers_per_block=1, latent_channels=4,
+        ),
+        17,
+    ),
+    (
+        "kl_ltx2", diffusers.AutoencoderKLLTX2Video,
+        dict(
+            block_out_channels=(16, 32, 64, 128),
+            decoder_block_out_channels=(16, 32, 64),
+            layers_per_block=(1, 1, 1, 1, 1), decoder_layers_per_block=(1, 1, 1, 1),
+            latent_channels=8, decoder_causal=False,
+            spatial_compression_ratio=32, temporal_compression_ratio=8,
+        ),
+        17,
+    ),
+    (
         "kl_cogvideox", diffusers.AutoencoderKLCogVideoX,
         dict(
             block_out_channels=(8, 8, 8, 8), norm_num_groups=4, layers_per_block=1,
@@ -93,12 +112,19 @@ def models(request, tmp_path):
     config = OmegaConf.load(CONFIGS / f"diffusers_autoencoder_{name}.yaml").model
     source = tmp_path / "source"
     native = cls(**kwargs).eval()
+    size = 16
+    if isinstance(native, diffusers.AutoencoderKLLTX2Video):
+        # Reflection padding needs at least two latent pixels per spatial axis.
+        size = 2 * native.spatial_compression_ratio
+        # Non-default statistics expose dropped buffers during loading or export.
+        native.latents_mean.uniform_(-0.2, 0.2)
+        native.latents_std.uniform_(0.1, 0.5)
     native.save_pretrained(source / config.params.get("subfolder", ""))
     config.params.pretrained_model_name_or_path = str(source)
     config.params.loss_config = {"target": "torch.nn.MSELoss"}
     wrapper = instantiate_from_config(config)
     wrapper.learning_rate = config.base_learning_rate
-    shape = (1, 3, 16, 16) if frames is None else (1, 3, frames, 16, 16)
+    shape = (1, 3, size, size) if frames is None else (1, 3, frames, size, size)
     x = torch.rand(shape) * 2 - 1
     return native, wrapper, x, config
 
@@ -165,6 +191,9 @@ def test_decoder_finetuning_and_export(models, tmp_path):
     missing, unexpected = wrapper.save_pretrained(export)
     assert not missing and not unexpected
     reloaded = type(native).from_pretrained(export)
+    if isinstance(native, diffusers.AutoencoderKLLTX2Video):
+        assert torch.equal(reloaded.latents_mean, native.latents_mean)
+        assert torch.equal(reloaded.latents_std, native.latents_std)
     state = wrapper.state_dict()
     expected = {key: state[key] for key in native.state_dict()}
     torch.testing.assert_close(reloaded.state_dict(), expected, rtol=0, atol=0)

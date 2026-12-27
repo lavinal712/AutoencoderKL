@@ -21,4 +21,6 @@
 | --- | --- |
 | Wan 2.1 / Wan 2.2 VAE | [diffusers_autoencoder_kl_wan.yaml](../configs/diffusers_autoencoder_kl_wan.yaml) |
 | CogVideoX VAE | [diffusers_autoencoder_kl_cogvideox.yaml](../configs/diffusers_autoencoder_kl_cogvideox.yaml) |
+| HunyuanVideo 1.5 VAE | [diffusers_autoencoder_kl_hunyuanvideo15.yaml](../configs/diffusers_autoencoder_kl_hunyuanvideo15.yaml) |
+| LTX-2 VAE | [diffusers_autoencoder_kl_ltx2.yaml](../configs/diffusers_autoencoder_kl_ltx2.yaml) |
 | MiniMax-H3 VAE | [diffusers_autoencoder_kl_minimax_h3.yaml](../configs/diffusers_autoencoder_kl_minimax_h3.yaml) |

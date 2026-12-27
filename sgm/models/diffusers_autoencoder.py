@@ -9,6 +9,8 @@ from diffusers import AutoencoderKL as DiffusersAutoencoderKL
 from diffusers import AutoencoderKLCogVideoX as DiffusersAutoencoderKLCogVideoX
 from diffusers import AutoencoderKLFlux2 as DiffusersAutoencoderKLFlux2
 from diffusers import AutoencoderKLHunyuanImage as DiffusersAutoencoderKLHunyuanImage
+from diffusers import AutoencoderKLHunyuanVideo15 as DiffusersAutoencoderKLHunyuanVideo15
+from diffusers import AutoencoderKLLTX2Video as DiffusersAutoencoderKLLTX2Video
 from diffusers import AutoencoderKLMiniMaxH3 as DiffusersAutoencoderKLMiniMaxH3
 from diffusers import AutoencoderKLQwenImage as DiffusersAutoencoderKLQwenImage
 from diffusers import AutoencoderKLWan as DiffusersAutoencoderKLWan
@@ -1232,6 +1234,179 @@ class DiffusersAutoencoderKLHunyuanImageWrapper(AutoencodingEngine):
     @torch.no_grad()
     def save_pretrained(self, save_dir, safe_serialization=True):
         vae = DiffusersAutoencoderKLHunyuanImage.from_config(self.config)
+        sd = self.state_dict()
+        state = {k: sd[k].detach().cpu() for k in vae.state_dict() if k in sd}
+        missing, unexpected = vae.load_state_dict(state, strict=False)
+        vae.save_pretrained(save_dir, safe_serialization=safe_serialization)
+        return missing, unexpected
+
+
+class DiffusersAutoencoderKLHunyuanVideo15Wrapper(AutoencodingEngine):
+    def __init__(
+        self,
+        pretrained_model_name_or_path: Optional[str] = None,
+        model_config_name_or_path: Optional[str] = None,
+        subfolder: Optional[str] = None,
+        regularizer_config: Optional[Dict] = None,
+        **kwargs,
+    ):
+        ckpt_path = kwargs.pop("ckpt_path", None)
+        ckpt_engine = kwargs.pop("ckpt_engine", None)
+        if "lossconfig" in kwargs:
+            kwargs["loss_config"] = kwargs.pop("lossconfig")
+
+        assert pretrained_model_name_or_path or model_config_name_or_path
+        if pretrained_model_name_or_path is not None:
+            vae = DiffusersAutoencoderKLHunyuanVideo15.from_pretrained(
+                pretrained_model_name_or_path, subfolder=subfolder
+            )
+        else:
+            config = DiffusersAutoencoderKLHunyuanVideo15.load_config(
+                model_config_name_or_path
+            )
+            vae = DiffusersAutoencoderKLHunyuanVideo15.from_config(config)
+        self.config = OmegaConf.to_container(
+            OmegaConf.create(dict(vae.config)), resolve=True
+        )
+
+        super().__init__(
+            encoder_config={"target": "torch.nn.Identity"},
+            decoder_config={"target": "torch.nn.Identity"},
+            regularizer_config=regularizer_config or {
+                "target": (
+                    "sgm.modules.autoencoding.regularizers"
+                    ".DiagonalGaussianRegularizer"
+                )
+            },
+            **kwargs,
+        )
+
+        self.encoder = vae.encoder
+        self.decoder = vae.decoder
+
+        if self.use_ema:
+            self.model_ema = LitEma(self, decay=self.ema_decay)
+
+        self.apply_ckpt(default(ckpt_path, ckpt_engine))
+
+    def encode(
+        self,
+        x: torch.Tensor,
+        return_reg_log: bool = False,
+        unregularized: bool = False,
+    ) -> Union[torch.Tensor, Tuple[torch.Tensor, dict]]:
+        z = self.encoder(x)
+        if unregularized:
+            return z, dict()
+        z, reg_log = self.regularization(z)
+        if return_reg_log:
+            return z, reg_log
+        return z
+
+    def decode(self, z: torch.Tensor, **kwargs) -> torch.Tensor:
+        return self.decoder(z, **kwargs)
+
+    def get_last_layer(self):
+        return self.decoder.conv_out.conv.weight
+
+    def get_encoder_last_layer(self):
+        return self.encoder.conv_out.conv.weight
+
+    def get_autoencoder_params(self):
+        params = list(super().get_autoencoder_params())
+        return params
+
+    @torch.no_grad()
+    def save_pretrained(self, save_dir, safe_serialization=True):
+        vae = DiffusersAutoencoderKLHunyuanVideo15.from_config(self.config)
+        sd = self.state_dict()
+        state = {k: sd[k].detach().cpu() for k in vae.state_dict() if k in sd}
+        missing, unexpected = vae.load_state_dict(state, strict=False)
+        vae.save_pretrained(save_dir, safe_serialization=safe_serialization)
+        return missing, unexpected
+
+
+class DiffusersAutoencoderKLLTX2VideoWrapper(AutoencodingEngine):
+    def __init__(
+        self,
+        pretrained_model_name_or_path: Optional[str] = None,
+        model_config_name_or_path: Optional[str] = None,
+        subfolder: Optional[str] = None,
+        regularizer_config: Optional[Dict] = None,
+        **kwargs,
+    ):
+        ckpt_path = kwargs.pop("ckpt_path", None)
+        ckpt_engine = kwargs.pop("ckpt_engine", None)
+        if "lossconfig" in kwargs:
+            kwargs["loss_config"] = kwargs.pop("lossconfig")
+
+        assert pretrained_model_name_or_path or model_config_name_or_path
+        if pretrained_model_name_or_path is not None:
+            vae = DiffusersAutoencoderKLLTX2Video.from_pretrained(
+                pretrained_model_name_or_path, subfolder=subfolder
+            )
+        else:
+            config = DiffusersAutoencoderKLLTX2Video.load_config(
+                model_config_name_or_path
+            )
+            vae = DiffusersAutoencoderKLLTX2Video.from_config(config)
+        self.config = OmegaConf.to_container(
+            OmegaConf.create(dict(vae.config)), resolve=True
+        )
+
+        super().__init__(
+            encoder_config={"target": "torch.nn.Identity"},
+            decoder_config={"target": "torch.nn.Identity"},
+            regularizer_config=regularizer_config or {
+                "target": (
+                    "sgm.modules.autoencoding.regularizers"
+                    ".DiagonalGaussianRegularizer"
+                )
+            },
+            **kwargs,
+        )
+
+        self.encoder = vae.encoder
+        self.decoder = vae.decoder
+
+        self.register_buffer("latents_mean", vae.latents_mean)
+        self.register_buffer("latents_std", vae.latents_std)
+
+        if self.use_ema:
+            self.model_ema = LitEma(self, decay=self.ema_decay)
+
+        self.apply_ckpt(default(ckpt_path, ckpt_engine))
+
+    def encode(
+        self,
+        x: torch.Tensor,
+        return_reg_log: bool = False,
+        unregularized: bool = False,
+    ) -> Union[torch.Tensor, Tuple[torch.Tensor, dict]]:
+        z = self.encoder(x)
+        if unregularized:
+            return z, dict()
+        z, reg_log = self.regularization(z)
+        if return_reg_log:
+            return z, reg_log
+        return z
+
+    def decode(self, z: torch.Tensor, **kwargs) -> torch.Tensor:
+        return self.decoder(z, **kwargs)
+
+    def get_last_layer(self):
+        return self.decoder.conv_out.conv.weight
+
+    def get_encoder_last_layer(self):
+        return self.encoder.conv_out.conv.weight
+
+    def get_autoencoder_params(self):
+        params = list(super().get_autoencoder_params())
+        return params
+
+    @torch.no_grad()
+    def save_pretrained(self, save_dir, safe_serialization=True):
+        vae = DiffusersAutoencoderKLLTX2Video.from_config(self.config)
         sd = self.state_dict()
         state = {k: sd[k].detach().cpu() for k in vae.state_dict() if k in sd}
         missing, unexpected = vae.load_state_dict(state, strict=False)
