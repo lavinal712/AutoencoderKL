@@ -962,6 +962,150 @@ class LookupFreeQuantizer(AbstractQuantizer):
         return z_q
 
 
+class BinarySphericalQuantizer(AbstractQuantizer):
+    def __init__(
+        self,
+        dim: Optional[int] = None,
+        codebook_dim: int = 18,
+        group_size: int = 9,
+        entropy_loss_weight: float = 1.0,
+        commitment_loss_weight: float = 0.0,
+        diversity_gamma: float = 1.0,
+        inv_temperature: float = 1.0,
+        loss_key: str = "loss/vq",
+    ):
+        super().__init__()
+        assert 1 <= codebook_dim <= 63
+        assert group_size > 0 and codebook_dim % group_size == 0
+        assert inv_temperature > 0.0
+
+        self.dim = codebook_dim if dim is None else dim
+        self.codebook_dim = codebook_dim
+        self.codebook_size = 1 << codebook_dim
+        self.group_size = group_size
+        self.scale = codebook_dim**-0.5
+        self.entropy_loss_weight = entropy_loss_weight
+        self.commitment_loss_weight = commitment_loss_weight
+        self.diversity_gamma = diversity_gamma
+        self.inv_temperature = inv_temperature
+        self.loss_key = loss_key
+
+        if self.dim != codebook_dim:
+            self.project_in = nn.Linear(self.dim, codebook_dim)
+            self.project_out = nn.Linear(codebook_dim, self.dim)
+        else:
+            self.project_in = nn.Identity()
+            self.project_out = nn.Identity()
+
+        bit_mask = 2 ** torch.arange(codebook_dim - 1, -1, -1, dtype=torch.long)
+        self.register_buffer("_bit_mask", bit_mask, persistent=False)
+
+        group_indices = torch.arange(1 << group_size, dtype=torch.long)
+        bits = (group_indices.unsqueeze(-1) & bit_mask[-group_size:]) != 0
+        self.register_buffer(
+            "group_codebook", bits.float() * 2.0 - 1.0, persistent=False
+        )
+
+    @staticmethod
+    def entropy(probs: torch.Tensor) -> torch.Tensor:
+        return -(probs * (probs + 1e-8).log()).sum(dim=-1)
+
+    def compute_entropy(self, z: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+        # z: (tokens, codebook_dim).
+        if self.group_size == 1:
+            p = torch.sigmoid(-4.0 * self.inv_temperature * self.scale * z)
+            probs = torch.stack([p, 1.0 - p], dim=-1)
+        else:
+            z = rearrange(z, "n (g d) -> n g d", d=self.group_size)
+            codebook = self.group_codebook.float() * self.scale
+            logits = 2.0 * self.inv_temperature * einsum(
+                "n g d, k d -> n g k", z, codebook
+            )
+            probs = logits.softmax(dim=-1)
+
+        prob_sum = probs.sum(dim=0)
+        entropy_sum = self.entropy(probs).sum()
+        num_tokens = probs.new_tensor(probs.shape[0])
+
+        if dist.is_available() and dist.is_initialized():
+            prob_sum = all_reduce(prob_sum)
+            entropy_sum = all_reduce(entropy_sum)
+            dist.all_reduce(num_tokens, op=dist.ReduceOp.SUM)
+
+        per_sample_entropy = entropy_sum / num_tokens
+        codebook_entropy = self.entropy(prob_sum / num_tokens).sum()
+        return per_sample_entropy, codebook_entropy
+
+    def forward(self, z: torch.Tensor) -> Tuple[torch.Tensor, Dict]:
+        is_image_or_video = z.ndim >= 4
+        if is_image_or_video:
+            z = rearrange(z, "b d ... -> b ... d")
+
+        input_shape = z.shape
+        z = self.project_in(z.reshape(-1, self.dim))
+        orig_dtype = z.dtype
+
+        with torch.autocast(device_type=z.device.type, enabled=False):
+            z = F.normalize(z.float(), dim=-1)
+
+            bits = z > 0
+            indices = (bits.long() * self._bit_mask).sum(dim=-1)
+            z_q = bits.float() * 2.0 - 1.0
+
+            # Apply the straight-through estimator before spherical scaling.
+            if self.training:
+                z_q = z + (z_q - z).detach()
+            z_q = z_q * self.scale
+
+            per_sample_entropy = z.new_zeros(())
+            codebook_entropy = z.new_zeros(())
+            commitment_loss = z.new_zeros(())
+            if self.training:
+                if self.entropy_loss_weight > 0.0:
+                    per_sample_entropy, codebook_entropy = self.compute_entropy(z)
+                if self.commitment_loss_weight > 0.0:
+                    commitment_loss = (z - z_q.detach()).square().sum(dim=-1).mean()
+
+            entropy_loss = per_sample_entropy - self.diversity_gamma * codebook_entropy
+            loss = (
+                self.entropy_loss_weight * entropy_loss / self.inv_temperature
+                + self.commitment_loss_weight * commitment_loss
+            )
+
+        z_q = self.project_out(z_q.to(orig_dtype)).reshape(input_shape)
+        indices = indices.reshape(input_shape[:-1])
+
+        if is_image_or_video:
+            z_q = rearrange(z_q, "b ... d -> b d ...").contiguous()
+
+        loss_dict = {
+            self.loss_key: loss,
+            "indices": indices,
+            "per_sample_entropy": per_sample_entropy.detach(),
+            "codebook_entropy": codebook_entropy.detach(),
+            "commitment_loss": commitment_loss.detach(),
+        }
+
+        return z_q, loss_dict
+
+    def get_codebook_entry(
+        self, indices: torch.Tensor, shape: Optional[Tuple[int, ...]] = None
+    ) -> torch.Tensor:
+        # shape specifies (batch, height, width, channels), or the video analogue.
+        if shape is not None:
+            assert len(shape) >= 4 and shape[-1] == self.dim
+            indices = indices.reshape(shape[:-1])
+
+        bits = (indices.long().unsqueeze(-1) & self._bit_mask) != 0
+        z_q = (bits.float() * 2.0 - 1.0) * self.scale
+        z_q = self.project_out(z_q.to(self.group_codebook.dtype))
+
+        if indices.ndim >= 3:
+            z_q = rearrange(z_q, "b ... d -> b d ...").contiguous()
+
+        return z_q
+
+
 class SimVQ(AbstractQuantizer):
     def __init__(
         self,

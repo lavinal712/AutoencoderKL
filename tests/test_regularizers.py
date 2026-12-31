@@ -5,6 +5,7 @@ import torch
 
 from sgm.modules.autoencoding.regularizers import DiagonalGaussianRegularizer
 from sgm.modules.autoencoding.regularizers.quantize import (
+    BinarySphericalQuantizer,
     FiniteScalarQuantizer,
     LookupFreeQuantizer,
     ResidualVectorQuantizer,
@@ -151,3 +152,68 @@ def test_lfq_bits_and_training_loss():
     torch.testing.assert_close(z_eval, z)
     torch.testing.assert_close(eval_log["indices"], log["indices"])
     assert eval_log["loss/vq"].item() == 0
+
+
+@pytest.mark.parametrize("shape", [(2, 5, 4, 3), (2, 5, 3, 4, 3)])
+def test_bsq_projected_round_trip(shape):
+    bsq = BinarySphericalQuantizer(dim=5, codebook_dim=36, group_size=9)
+    assert bsq.group_codebook.shape == (512, 9)
+    x = torch.randn(shape, requires_grad=True)
+    z, log = bsq(x)
+    indices = log["indices"]
+    grid = (shape[0], *shape[2:])
+    assert indices.shape == grid
+    assert 0 <= indices.min() and indices.max() < 2**36
+    torch.testing.assert_close(bsq.get_codebook_entry(indices), z)
+    decoded = bsq.get_codebook_entry(indices.flatten(), shape=(*grid, shape[1]))
+    torch.testing.assert_close(decoded, z)
+
+    (z.mean() + log["loss/vq"]).backward()
+    for grad in (x.grad, bsq.project_in.weight.grad, bsq.project_out.weight.grad):
+        assert torch.isfinite(grad).all() and grad.abs().sum() > 0
+
+    z_eval, eval_log = bsq.eval()(x)
+    torch.testing.assert_close(z_eval, z)
+    torch.testing.assert_close(eval_log["indices"], indices)
+    assert eval_log["loss/vq"].item() == 0
+
+
+@pytest.mark.parametrize("group_size", [1, 2, 4])
+def test_bsq_matches_exhaustive_distribution(group_size):
+    bsq = BinarySphericalQuantizer(
+        codebook_dim=4,
+        group_size=group_size,
+        inv_temperature=2.0,
+        entropy_loss_weight=0.3,
+        diversity_gamma=1.2,
+        commitment_loss_weight=0.5,
+    )
+    x = torch.tensor(
+        [[[0.0, 2.0, -1.0, 1.0], [3.0, -1.0, -2.0, -1.0]]], requires_grad=True
+    )
+    z, log = bsq(x)
+    torch.testing.assert_close(log["indices"], torch.tensor([[5, 8]]))
+    torch.testing.assert_close(z, torch.where(x > 0, 0.5, -0.5))
+    u = torch.nn.functional.normalize(x, dim=-1)
+    grad = torch.autograd.grad(z.sum(), x, retain_graph=True)[0]
+    expected_grad = torch.autograd.grad(u.sum() / 2, x, retain_graph=True)[0]
+    torch.testing.assert_close(grad, expected_grad)
+
+    # Enumerate all codes and marginalize the joint distribution for each group.
+    codes = torch.cartesian_prod(*([torch.tensor([-0.5, 0.5])] * 4))
+    distances = (u.unsqueeze(-2) - codes).square().sum(dim=-1)
+    probs = (-2 * distances).softmax(dim=-1)
+    sample_entropy = -(probs * probs.log()).sum(dim=-1).mean()
+    avg = probs.mean(dim=(0, 1))
+    book_entropy = 0
+    for start in range(0, 4, group_size):
+        marginal = avg.reshape(2**start, 2**group_size, -1).sum(dim=(0, 2))
+        book_entropy -= (marginal * marginal.log()).sum()
+
+    torch.testing.assert_close(log["per_sample_entropy"], sample_entropy)
+    torch.testing.assert_close(log["codebook_entropy"], book_entropy)
+    commitment = (u - z.detach()).square().sum(dim=-1).mean()
+    expected = 0.3 * (sample_entropy - 1.2 * book_entropy) / 2 + 0.5 * commitment
+    torch.testing.assert_close(log["loss/vq"], expected)
+    actual_grad = torch.autograd.grad(log["loss/vq"], x)[0]
+    torch.testing.assert_close(actual_grad, torch.autograd.grad(expected, x)[0])
